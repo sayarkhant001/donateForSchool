@@ -92,26 +92,20 @@ def _method_label(method: str) -> str:
     return f"💳 {method}"
 
 
-def _make_main_reply_keyboard(user_id: int) -> telebot.types.ReplyKeyboardMarkup:
-    """Persistent bottom button menu for Private DM users (and Admin Panel button for admins)."""
-    kb = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row(
-        telebot.types.KeyboardButton(MSG.BTN_DONATE),
-        telebot.types.KeyboardButton(MSG.BTN_CERT_MENU),
-    )
-    if security.is_admin(user_id):
-        kb.row(
-            telebot.types.KeyboardButton(MSG.BTN_ADMIN_PANEL),
-            telebot.types.KeyboardButton(MSG.BTN_CANCEL),
-        )
-    else:
-        kb.row(telebot.types.KeyboardButton(MSG.BTN_CANCEL))
-    return kb
-
-
-def _make_start_keyboard() -> telebot.types.InlineKeyboardMarkup:
+def _make_start_keyboard(user_id: int | None = None) -> telebot.types.InlineKeyboardMarkup:
+    """Inline action buttons attached directly to the welcome message (no bottom reply keyboard)."""
     kb = telebot.types.InlineKeyboardMarkup()
-    kb.add(telebot.types.InlineKeyboardButton(MSG.START_BUTTON, callback_data="begin"))
+    kb.row(
+        telebot.types.InlineKeyboardButton(MSG.START_BUTTON, callback_data="begin"),
+        telebot.types.InlineKeyboardButton(MSG.CERT_BUTTON, callback_data="cert_menu"),
+    )
+    if user_id is not None and security.is_admin(user_id):
+        kb.row(
+            telebot.types.InlineKeyboardButton(
+                "👨‍💼 Admin ထိန်းချုပ်ခန်းမ",
+                callback_data="adm_home_open",
+            )
+        )
     return kb
 
 
@@ -125,15 +119,15 @@ def _make_certificate_keyboard() -> telebot.types.InlineKeyboardMarkup:
 
 
 def _send_welcome(bot_inst: telebot.TeleBot, chat_id: int, user_id: int, username: str):
-    """Show welcome message with persistent bottom buttons and inline start button."""
+    """Clear any cached bottom reply keyboard and show welcome message with inline buttons."""
     sheets.register_user(user_id, username)
     welcome = sheets.get_setting("welcome_message", MSG.DEFAULT_WELCOME)
     bot_inst.send_message(
         chat_id,
-        "📌 အောက်ပါ ခလုတ်များမှတဆင့် အလွယ်တကူ အသုံးပြုနိုင်ပါသည် 👇",
-        reply_markup=_make_main_reply_keyboard(user_id),
+        "👋 မင်္ဂလာပါ!",
+        reply_markup=telebot.types.ReplyKeyboardRemove(),
     )
-    bot_inst.send_message(chat_id, welcome, reply_markup=_make_start_keyboard())
+    bot_inst.send_message(chat_id, welcome, reply_markup=_make_start_keyboard(user_id))
     state.set_step(user_id, "idle")
 
 
@@ -714,7 +708,7 @@ def cmd_start(message: telebot.types.Message):
     username = message.from_user.username or message.from_user.first_name or str(user_id)
 
     if not security.is_member_of_allowed_chat(bot, user_id):
-        bot.send_message(chat_id, MSG.NOT_MEMBER)
+        bot.send_message(chat_id, MSG.NOT_MEMBER, reply_markup=telebot.types.ReplyKeyboardRemove())
         return
 
     state.reset(user_id)
@@ -727,7 +721,7 @@ def cmd_cancel(message: telebot.types.Message):
     bot.send_message(
         message.chat.id,
         MSG.CANCEL_MSG,
-        reply_markup=_make_main_reply_keyboard(message.from_user.id),
+        reply_markup=telebot.types.ReplyKeyboardRemove(),
     )
 
 
@@ -815,6 +809,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
     _safe_answer_callback(call.id)
 
     # ── Admin Panel Home & Burmese Navigation ─────────────────────────────────
+    if data == "adm_home_open":
+        if not security.is_admin(user_id):
+            return
+        state.reset(user_id)
+        text, kb = _build_admin_home_view()
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+        return
+
     if data in ("adm_home", "adm_cancel_input"):
         if not security.is_admin(user_id):
             return
@@ -930,6 +932,24 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     # ── Certificate callbacks ─────────────────────────────────────────────────
+    if data == "cert_menu":
+        if not security.is_member_of_allowed_chat(bot, user_id):
+            bot.send_message(chat_id, MSG.NOT_MEMBER)
+            return
+        state.reset(user_id)
+        donation = sheets.get_latest_donation_by_user(user_id)
+        if not donation:
+            bot.send_message(chat_id, MSG.NO_CERTIFICATE)
+            return
+        bot.send_message(
+            chat_id,
+            f"🎓 <b>လှူဒါန်းမှု လက်မှတ် ထုတ်ယူရန်</b>\n"
+            f"အသုံးပြုမည့် ပုံစံကို ရွေးချယ်ပါ (Default: <b>{html.escape(_display_name(call.from_user))}</b>):",
+            parse_mode="HTML",
+            reply_markup=_make_certificate_keyboard(),
+        )
+        return
+
     if data == "get_cert":
         if not security.is_member_of_allowed_chat(bot, user_id):
             bot.send_message(chat_id, MSG.NOT_MEMBER)
@@ -1029,19 +1049,19 @@ def handle_text(message: telebot.types.Message):
     chat_id = message.chat.id
     text    = (message.text or "").strip()
 
-    # ── Persistent Bottom Reply-Keyboard Button Actions (work from any step!) ──
+    # ── Cancel & Legacy Cached Reply-Keyboard Cleanup Actions ──────────────────
     if text in (MSG.BTN_CANCEL, "/cancel"):
         state.reset(user_id)
         bot.send_message(
             chat_id,
             MSG.CANCEL_MSG,
-            reply_markup=_make_main_reply_keyboard(user_id),
+            reply_markup=telebot.types.ReplyKeyboardRemove(),
         )
         return
 
     if text == MSG.BTN_DONATE:
         if not security.is_member_of_allowed_chat(bot, user_id):
-            bot.send_message(chat_id, MSG.NOT_MEMBER)
+            bot.send_message(chat_id, MSG.NOT_MEMBER, reply_markup=telebot.types.ReplyKeyboardRemove())
             return
         state.reset(user_id)
         username = message.from_user.username or message.from_user.first_name or str(user_id)
@@ -1050,13 +1070,22 @@ def handle_text(message: telebot.types.Message):
 
     if text == MSG.BTN_CERT_MENU:
         if not security.is_member_of_allowed_chat(bot, user_id):
-            bot.send_message(chat_id, MSG.NOT_MEMBER)
+            bot.send_message(chat_id, MSG.NOT_MEMBER, reply_markup=telebot.types.ReplyKeyboardRemove())
             return
         state.reset(user_id)
         donation = sheets.get_latest_donation_by_user(user_id)
         if not donation:
-            bot.send_message(chat_id, MSG.NO_CERTIFICATE, reply_markup=_make_main_reply_keyboard(user_id))
+            bot.send_message(
+                chat_id,
+                MSG.NO_CERTIFICATE,
+                reply_markup=telebot.types.ReplyKeyboardRemove(),
+            )
             return
+        bot.send_message(
+            chat_id,
+            "🎓 လက်မှတ် ရွေးချယ်မှုများ 👇",
+            reply_markup=telebot.types.ReplyKeyboardRemove(),
+        )
         bot.send_message(
             chat_id,
             f"🎓 <b>လှူဒါန်းမှု လက်မှတ် ထုတ်ယူရန်</b>\n"
@@ -1068,9 +1097,14 @@ def handle_text(message: telebot.types.Message):
 
     if text == MSG.BTN_ADMIN_PANEL:
         if not security.is_admin(user_id):
-            bot.send_message(chat_id, MSG.NOT_ADMIN)
+            bot.send_message(chat_id, MSG.NOT_ADMIN, reply_markup=telebot.types.ReplyKeyboardRemove())
             return
         state.reset(user_id)
+        bot.send_message(
+            chat_id,
+            "👨‍💼 Admin ထိန်းချုပ်ခန်းမ",
+            reply_markup=telebot.types.ReplyKeyboardRemove(),
+        )
         p_text, p_kb = _build_admin_home_view()
         bot.send_message(chat_id, p_text, parse_mode="HTML", reply_markup=p_kb)
         return
@@ -1128,15 +1162,18 @@ def handle_text(message: telebot.types.Message):
     # ── Unexpected text ───────────────────────────────────────────────────────
     if step == "idle":
         if not security.is_member_of_allowed_chat(bot, user_id):
-            bot.send_message(chat_id, MSG.NOT_MEMBER)
+            bot.send_message(chat_id, MSG.NOT_MEMBER, reply_markup=telebot.types.ReplyKeyboardRemove())
             return
+        username = message.from_user.username or message.from_user.first_name or str(user_id)
+        _send_welcome(bot, chat_id, user_id, username)
+    else:
+        cancel_kb = telebot.types.InlineKeyboardMarkup()
+        cancel_kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="cancel"))
         bot.send_message(
             chat_id,
-            "အောက်ပါ ခလုတ်များမှတဆင့် ရွေးချယ်အသုံးပြုနိုင်ပါသည် 👇",
-            reply_markup=_make_main_reply_keyboard(user_id),
+            "⚠️ ကျေးဇူးပြု၍ မှန်ကန်သော အချက်အလက် ပေးပို့ပါ သို့မဟုတ် /cancel နှိပ်ပါ",
+            reply_markup=cancel_kb,
         )
-    else:
-        bot.send_message(chat_id, "⚠️ ကျေးဇူးပြု၍ မှန်ကန်သော အချက်အလက် ပေးပို့ပါ သို့မဟုတ် ❌ ပယ်ဖျက်မည် ခလုတ်နှိပ်ပါ")
 
 
 # ─── Private Photo & Media handlers (donation screenshot + admin media broadcast)
@@ -1311,8 +1348,8 @@ def handle_private_media(message: telebot.types.Message):
 
     bot.send_message(
         chat_id,
-        "📌 အောက်ပါ ခလုတ်များမှတဆင့် ရွေးချယ်အသုံးပြုနိုင်ပါသည် 👇",
-        reply_markup=_make_main_reply_keyboard(user_id),
+        "👋 စတင်အသုံးပြုရန် /start ကို နှိပ်ပါ။",
+        reply_markup=telebot.types.ReplyKeyboardRemove(),
     )
 
 

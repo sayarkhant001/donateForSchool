@@ -911,29 +911,60 @@ class TestEndToEndBotFlows(unittest.TestCase):
         uid = 5050
         admin_uid = 999001
 
-        # 1. Student taps bottom buttons
+        def _cb(data_str, caller_uid=admin_uid):
+            c = MagicMock()
+            c.id = f"cb_{data_str}"
+            c.from_user = _make_user(caller_uid, "Admin", "", "admin")
+            c.message = MagicMock(chat=MagicMock(id=caller_uid, type="private"), message_id=999)
+            c.data = data_str
+            return c
+
+        # 1. /start clears bottom menu with ReplyKeyboardRemove and uses InlineKeyboardMarkup only
+        app.bot.send_message.reset_mock()
+        app.cmd_start(_make_message(text="/start", chat_type="private", chat_id=uid, user_id=uid))
+        first_markup = app.bot.send_message.call_args_list[0][1].get("reply_markup")
+        welcome_markup = app.bot.send_message.call_args_list[1][1].get("reply_markup")
+        self.assertIsInstance(first_markup, telebot.types.ReplyKeyboardRemove)
+        self.assertIsInstance(welcome_markup, telebot.types.InlineKeyboardMarkup)
+        student_cbs = [btn.callback_data for row in welcome_markup.keyboard for btn in row]
+        self.assertIn("begin", student_cbs)
+        self.assertIn("cert_menu", student_cbs)
+        self.assertNotIn("adm_home_open", student_cbs)
+
+        # Inline cert_menu when no donation exists
+        app.handle_callback(_cb("cert_menu", caller_uid=uid))
+        self.assertIn(MSG.NO_CERTIFICATE, app.bot.send_message.call_args[0][1])
+
+        # Legacy cached bottom buttons (if tapped once on old device) still work and send ReplyKeyboardRemove
         app.handle_text(_make_message(text=MSG.BTN_DONATE, chat_type="private", chat_id=uid, user_id=uid))
         self.assertIn("Welcome to School Bot", app.bot.send_message.call_args[0][1])
-
         app.handle_text(_make_message(text=MSG.BTN_CANCEL, chat_type="private", chat_id=uid, user_id=uid))
         self.assertEqual(state.get_step(uid), "idle")
+        self.assertIsInstance(app.bot.send_message.call_args[1].get("reply_markup"), telebot.types.ReplyKeyboardRemove)
 
-        # 2. Admin opens Burmese Admin Panel (no detailed settings/keyword-editing buttons!)
-        app.handle_text(_make_message(text=MSG.BTN_ADMIN_PANEL, chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+        # 2. Global admin can /start even when get_chat_member raises (e.g. bot not in ALLOWED_CHAT_ID yet),
+        # gets inline Admin button, and NEVER gets ReplyKeyboardMarkup
+        with patch.object(app.bot, "get_chat_member", side_effect=RuntimeError("chat lookup unavailable")):
+            app.bot.send_message.reset_mock()
+            app.cmd_start(_make_message(text="/start", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+        adm_first_mk = app.bot.send_message.call_args_list[0][1].get("reply_markup")
+        adm_welcome_mk = app.bot.send_message.call_args_list[1][1].get("reply_markup")
+        self.assertIsInstance(adm_first_mk, telebot.types.ReplyKeyboardRemove)
+        self.assertIsInstance(adm_welcome_mk, telebot.types.InlineKeyboardMarkup)
+        self.assertIn("adm_home_open", [btn.callback_data for row in adm_welcome_mk.keyboard for btn in row])
+
+        # Verify no ReplyKeyboardMarkup was sent across all sends above
+        for call in app.bot.send_message.call_args_list:
+            self.assertNotIsInstance(call[1].get("reply_markup"), telebot.types.ReplyKeyboardMarkup)
+
+        # Open Admin Panel via inline welcome button (adm_home_open)
+        app.handle_callback(_cb("adm_home_open"))
         panel_text = app.bot.send_message.call_args[0][1]
         panel_kb = app.bot.send_message.call_args[1]["reply_markup"]
         self.assertIn("Admin ထိန်းချုပ်ခန်းမ", panel_text)
         panel_cbs = [btn.callback_data for row in panel_kb.keyboard for btn in row]
         self.assertNotIn("adm_keywords", panel_cbs)
         self.assertNotIn("adm_test_mod", panel_cbs)
-
-        def _cb(data_str):
-            c = MagicMock()
-            c.id = f"cb_{data_str}"
-            c.from_user = _make_user(admin_uid, "Admin", "", "admin")
-            c.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=999)
-            c.data = data_str
-            return c
 
         # 3. Register and categorize chats into Primary, Middle, High, Schoolwide, Teachers
         sheets.register_monitored_chat(-100111, "G2 Room", "supergroup", "active")

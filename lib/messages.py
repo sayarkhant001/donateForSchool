@@ -161,7 +161,7 @@ DEFAULT_THANK_YOU = (
 START_BUTTON = "🚀 ဆက်လုပ်ရန်"
 CANCEL_BUTTON = "❌ ပယ်ဖျက်မည်"
 
-# Persistent Bottom Reply Keyboard Buttons (Private DM)
+# Legacy labels recognized once so cached client under-menus self-clear gracefully
 BTN_DONATE = "💰 လှူဒါန်းမည်"
 BTN_CERT_MENU = "🎓 လက်မှတ် ထုတ်ယူမည်"
 BTN_CANCEL = "❌ ပယ်ဖျက်မည်"
@@ -178,7 +178,7 @@ CERTIFICATE_GENERATING = "⏳ လက်မှတ် ပြုလုပ်နေ�
 
 NO_CERTIFICATE = (
     "📭 သင်၏ လှူဒါန်းမှု မှတ်တမ်း မတွေ့ပါ။\n"
-    "ဦးစွာ 💰 လှူဒါန်းမည် ခလုတ် (သို့) /start နှိပ်ပြီး လှူဒါန်းမှု ပြုလုပ်ပါ။"
+    "ဦးစွာ /start နှိပ်ပြီး 🚀 ဆက်လုပ်ရန် မှတဆင့် လှူဒါန်းမှု ပြုလုပ်ပါ။"
 )
 
 CERTIFICATE_FAILED = (

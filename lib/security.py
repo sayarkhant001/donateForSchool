@@ -72,9 +72,11 @@ def invalidate_admin_cache(chat_id: int | None = None, user_id: int | None = Non
 
 def is_member_of_allowed_chat(bot: telebot.TeleBot, user_id: int) -> bool:
     """
-    Returns True if the user is a member, admin, or creator of the
-    configured ALLOWED_CHAT_ID channel/group. Returns False otherwise.
+    Returns True if the user is a global admin or a member, admin, or creator
+    of the configured ALLOWED_CHAT_ID channel/group. Returns False otherwise.
     """
+    if is_admin(user_id):
+        return True
     try:
         member = bot.get_chat_member(config.ALLOWED_CHAT_ID, user_id)
         return member.status in ("member", "administrator", "creator", "restricted")
