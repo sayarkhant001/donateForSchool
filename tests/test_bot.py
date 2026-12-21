@@ -60,6 +60,10 @@ class FakeWorksheet:
     def __init__(self, title: str, rows: list[list[str]] | None = None):
         self.title = title
         self.rows: list[list[str]] = [list(r) for r in (rows or [])]
+        self.col_count: int = max((len(r) for r in self.rows), default=13)
+
+    def add_cols(self, n: int):
+        self.col_count += n
 
     def row_values(self, row_idx: int) -> list[str]:
         if 1 <= row_idx <= len(self.rows):

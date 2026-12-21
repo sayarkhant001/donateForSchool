@@ -139,6 +139,8 @@ def setup_sheets():
     try:
         hdr = ws_don.row_values(1)
         if len(hdr) == 13:
+            if getattr(ws_don, "col_count", 14) < 14:
+                ws_don.add_cols(14 - ws_don.col_count)
             ws_don.update_cell(1, 14, "Amount Match")
     except Exception as e:
         print(f"[sheets] Donations header check skipped: {e}")
@@ -161,6 +163,8 @@ def _ensure_donations_n_header(ws: gspread.Worksheet):
     try:
         hdr = ws.row_values(1)
         if len(hdr) == 13:
+            if getattr(ws, "col_count", 14) < 14:
+                ws.add_cols(14 - ws.col_count)
             ws.update_cell(1, 14, "Amount Match")
         _donations_header_checked = True
     except Exception:
