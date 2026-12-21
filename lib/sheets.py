@@ -69,6 +69,7 @@ _DONATIONS_HEADERS = [
 _MOD_SETTINGS_HEADERS = [
     "Chat ID", "Links Admin Only", "Harassment Proof", "Nude Proof",
     "Media Lock", "Auto Mute Strikes", "Warn In Chat", "Updated At",
+    "Homework Mode",
 ]
 
 DEFAULT_MOD_SETTINGS = {
@@ -78,6 +79,7 @@ DEFAULT_MOD_SETTINGS = {
     "media_lock": False,
     "auto_mute_strikes": config.MOD_AUTO_MUTE_STRIKES,
     "warn_in_chat": True,
+    "homework_mode": False,
 }
 
 
@@ -149,7 +151,15 @@ def setup_sheets():
     _ensure_tab(_SETTINGS_SHEET, ["Key", "Value"])
     _ensure_tab(_USERS_SHEET, ["User ID", "Username", "First Seen"])
     _ensure_tab(_CHATS_SHEET, ["Chat ID", "Title", "Type", "Status", "Updated At"])
-    _ensure_tab(_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS)
+    ws_mod = _ensure_tab(_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS)
+    try:
+        m_hdr = ws_mod.row_values(1)
+        if len(m_hdr) == 8:
+            if getattr(ws_mod, "col_count", 9) < 9:
+                ws_mod.add_cols(9 - ws_mod.col_count)
+            ws_mod.update_cell(1, 9, "Homework Mode")
+    except Exception as e:
+        print(f"[sheets] Moderation Settings header check skipped: {e}")
     _ensure_tab(_MOD_LOGS_SHEET, [
         "Timestamp", "Chat ID", "Chat Title", "User ID",
         "Username", "Category", "Action", "Reason", "Snippet",
@@ -668,6 +678,7 @@ def get_chat_mod_settings(chat_id: int | str, force_refresh: bool = False) -> di
             cfg["media_lock"] = _parse_bool(row.get("Media Lock"), cfg["media_lock"])
             cfg["auto_mute_strikes"] = _parse_int(row.get("Auto Mute Strikes"), cfg["auto_mute_strikes"])
             cfg["warn_in_chat"] = _parse_bool(row.get("Warn In Chat"), cfg["warn_in_chat"])
+            cfg["homework_mode"] = _parse_bool(row.get("Homework Mode"), cfg["homework_mode"])
     except Exception as e:
         print(f"[sheets] get_chat_mod_settings failed: {e}")
 
@@ -691,14 +702,19 @@ def update_chat_mod_settings(chat_id: int | str, **updates) -> dict:
         str(current["auto_mute_strikes"]),
         "TRUE" if current["warn_in_chat"] else "FALSE",
         now_str,
+        "TRUE" if current.get("homework_mode") else "FALSE",
     ]
     try:
         ws = _ensure_tab(_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS)
+        if getattr(ws, "col_count", 9) < 9:
+            ws.add_cols(9 - ws.col_count)
+        if len(ws.row_values(1)) == 8:
+            ws.update_cell(1, 9, "Homework Mode")
         rows = ws.get_all_values()
         updated = False
         for idx, row in enumerate(rows[1:], start=2):
             if row and row[0].strip() == cid:
-                ws.update(f"A{idx}:H{idx}", [row_values])
+                ws.update(f"A{idx}:I{idx}", [row_values])
                 updated = True
                 break
         if not updated:

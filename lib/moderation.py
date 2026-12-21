@@ -573,13 +573,15 @@ def check_text_moderation_cloud(text: str) -> dict | None:
 
 # ─── Nude-Proof Media Analysis ────────────────────────────────────────────────
 
-def analyze_image_nudity_heuristic(image_bytes: bytes) -> dict:
+def analyze_image_nudity_heuristic(image_bytes: bytes, homework_mode: bool = False) -> dict:
     """
     Fast, zero-dependency Pillow image analysis for high skin-exposure detection.
 
     Combines YCbCr + HSV skin-tone detection with central-region weighting,
     4x4 spatial block peak density, texture variance, and a document/receipt guard
     so white/text screenshots (like payment receipts or homework) are not flagged.
+    When homework_mode=True, relaxes desk/paper tolerance so warm-lit homework photos
+    on wooden desks are not falsely flagged while high-exposure nudity stays blocked.
     """
     result = {
         "is_nsfw_suspect": False,
@@ -671,14 +673,23 @@ def analyze_image_nudity_heuristic(image_bytes: bytes) -> dict:
             var = sum((v - mean_lum) ** 2 for v in skin_lums) / len(skin_lums)
             texture_std = math.sqrt(var)
 
-        is_doc = white_ratio >= 0.45
-        suspect = (
-            not is_doc
-            and skin_ratio >= 0.44
-            and center_ratio >= 0.50
-            and peak_block >= 0.72
-            and texture_std >= 4.5
-        )
+        is_doc = white_ratio >= (0.20 if homework_mode else 0.45)
+        if homework_mode:
+            suspect = (
+                not is_doc
+                and skin_ratio >= 0.58
+                and center_ratio >= 0.62
+                and peak_block >= 0.80
+                and texture_std >= 4.5
+            )
+        else:
+            suspect = (
+                not is_doc
+                and skin_ratio >= 0.44
+                and center_ratio >= 0.50
+                and peak_block >= 0.72
+                and texture_std >= 4.5
+            )
 
         result.update({
             "is_nsfw_suspect": suspect,
@@ -864,6 +875,23 @@ def detect_nsfw_media(
     if not sender_is_admin and getattr(message, "has_media_spoiler", False):
         return True, "nsfw_media", "Spoiler-masked media is disabled in K-12 chats"
 
+    # In Homework Mode, allow PDF & school document files (unless image or unsafe filename)
+    homework_mode = bool(settings.get("homework_mode", False))
+    if homework_mode and doc is not None:
+        mime = (getattr(doc, "mime_type", "") or "").lower()
+        fname = (getattr(doc, "file_name", "") or "").lower()
+        is_school_doc = (
+            mime == "application/pdf"
+            or mime.startswith("text/")
+            or "wordprocessingml" in mime
+            or "spreadsheetml" in mime
+            or "presentationml" in mime
+            or mime == "application/msword"
+            or fname.endswith((".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".txt"))
+        )
+        if is_school_doc:
+            return False, "", ""
+
     # 3. Pixel / Vision check for non-admin media (or high-confidence cloud AI for any)
     file_id, media_kind = _pick_inspectable_file_id(message)
     if not file_id:
@@ -885,7 +913,7 @@ def detect_nsfw_media(
 
     # Built-in Pillow local skin-exposure analyzer (applied to non-admins)
     if not sender_is_admin:
-        heur = analyze_image_nudity_heuristic(image_bytes)
+        heur = analyze_image_nudity_heuristic(image_bytes, homework_mode=homework_mode)
         if heur["is_nsfw_suspect"]:
             return (
                 True,

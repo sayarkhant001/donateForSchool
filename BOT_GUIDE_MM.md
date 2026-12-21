@@ -30,17 +30,21 @@
 
 ---
 
-## ၂။ ကျောင်းသား / လှူဒါန်းသူများ အသုံးပြုနည်း
+## ၂။ ကျောင်းသား / လှူဒါန်းသူများ အသုံးပြုနည်း (ခလုတ်များဖြင့် အသုံးပြုနည်း)
 
-Bot ကို Private Chat (DM) တွင် ဖွင့်၍ အောက်ပါအတိုင်း အဆင့်ဆင့် လုပ်ဆောင်ရပါမည် -
+Command များ ရိုက်နေစရာမလိုဘဲ Bot ၏ Private Chat (DM) အောက်ခြေတွင် **အမြဲတမ်း ခလုတ်မီနူး (Bottom Buttons)** ပေါ်နေပါမည် -
+- **💰 လှူဒါန်းမည်** — လှူဒါန်းမှု စတင်ရန်
+- **🎓 လက်မှတ် ထုတ်ယူမည်** — PDF ဂုဏ်ပြုလက်မှတ် ထုတ်ယူရန်
+- **❌ ပယ်ဖျက်မည်** — လက်ရှိလုပ်ဆောင်နေမှုကို ရပ်တန့်ရန်
+- *(Admin များအတွက် **👨‍💼 Admin Panel** ခလုတ်ပါ တစ်ပါတည်း ပါရှိပါသည်)*
 
-1. **`/start` နှိပ်ပါ**
+1. **💰 လှူဒါန်းမည် ခလုတ် (သို့) `/start` နှိပ်ပါ**
    - သင်သည် `ALLOWED_CHAT_ID` Channel/Group ၏ အဖွဲ့ဝင် ဖြစ်ပါက ကြိုဆိုစာနှင့် **🚀 ဆက်လုပ်ရန်** ခလုတ် ပေါ်လာမည်။
 2. **Student ID ရိုက်ထည့်ပါ**
    - ဥပမာ `g9A-001` သို့မဟုတ် `G9A001` (Bot မှ အလိုအလျောက် စာလုံးကြီး `G9A001` အဖြစ် ပြောင်းလဲပေးသည်)။
-3. **တန်း (Class / Grade) ရွေးချယ်ပါ**
+3. **တန်း (Class / Grade) ခလုတ် ရွေးချယ်ပါ**
    - `Payment Accounts` Sheet ထဲမှ အတန်းခလုတ်များ (ဥပမာ Grade 6 – Grade 11) ပေါ်လာမည်။
-4. **ငွေလွှဲနည်းလမ်း (KBZPay / WavePay / NUGPay) ရွေးချယ်ပါ**
+4. **ငွေလွှဲနည်းလမ်း (KBZPay / WavePay / NUGPay) ခလုတ် ရွေးချယ်ပါ**
    - ရွေးချယ်လိုက်သော အတန်းအတွက် Active ဖြစ်နေသော ငွေလွှဲအကောင့်အမည်နှင့် ဖုန်းနံပါတ် / NUG ID ကို ပြသပေးမည်။
 5. **လှူဒါန်းမည့် ပမာဏ ရိုက်ထည့်ပါ**
    - ဂဏန်းသက်သက် (ဥပမာ `50000`) ရိုက်ထည့်ပါ။
@@ -50,7 +54,7 @@ Bot ကို Private Chat (DM) တွင် ဖွင့်၍ အောက်�
      - **Transaction ID ထပ်မနေစေရ:** တူညီသော Student ID အတွက် TX ID တစ်ခုတည်းကို နှစ်ခါတင်၍မရပါ။ *(ကျောင်းသား ၂ ဦးအတွက် SS တစ်ပုံတည်း မျှဝေသုံးစွဲပါက Student ID မတူသဖြင့် ခွင့်ပြုထားပြီး `AMOUNT_NOTE` ဖြင့် မှတ်ချက်ပြပေးသည်)*
      - ငွေလွှဲလက်ခံမည့် Account (`To Account`) ကိုက်ညီမှု ရှိ/မရှိ စစ်ဆေးသည်။
    - အောင်မြင်ပါက Screenshot ကို Drive သို့တင်၍ Sheets တွင် မှတ်တမ်းသွင်းပြီး ကျေးဇူးတင်စာနှင့်အတူ **🎓 လက်မှတ် ထုတ်ယူမည်** / **✏️ အမည်ပြောင်းပြီး ထုတ်ယူမည်** ခလုတ်များ ပို့ပေးပါမည်။
-7. **အချိန်မရွေး Cancel လုပ်ရန်:** `/cancel` နှိပ်နိုင်သည်။
+7. **အချိန်မရွေး ရပ်တန့်ရန်:** **❌ ပယ်ဖျက်မည်** ခလုတ်ကို နှိပ်နိုင်သည်။
 
 ---
 
@@ -101,7 +105,14 @@ Photo, Video (Thumbnail), GIF/Animation, Video Note, Sticker, Document မျာ
 1. **Filename / Sticker Pack / Spoiler စစ်ဆေးမှု:** `nude`, `porn`, `nsfw`, `hentai`, `xxx`, `18+`, `အပြာ`, `ညစ်ညမ်း` စသည့် ဖိုင်အမည်/Sticker Pack အမည်များနှင့် Member များ ပို့သော Blur Spoiler Media (`has_media_spoiler`) များကို ပိတ်ပင်သည်။
 2. **Cloud AI Vision (Optional — API Key ထည့်ထားပါက):** `SIGHTENGINE_API_USER`/`SECRET`, `OPENAI_API_KEY`, သို့မဟုတ် AI Studio `GEMINI_API_KEY` (`AIza...`) ထည့်သွင်းထားပါက AI ဖြင့် တိုက်ရိုက်စစ်ဆေးသည်။
 3. **Built-in Pillow Skin-Exposure Analyzer:** Cloud API မရှိသည့်အခါ ဓာတ်ပုံ/Thumbnail များ၏ YCbCr + HSV Skin-tone ရာခိုင်နှုန်း၊ အလယ်ဗဟို ဧရိယာ (`center_skin_ratio`) နှင့် 4×4 Block သိပ်သည်းမှုကို တွက်ချက်စစ်ဆေးသည်။ *(ငွေလွှဲပြေစာ/စာရွက်စာတမ်း ပုံဖြူများကို `is_document_like` ဖြင့် ချန်လှပ်ပေးသည်)*
-4. **Strict Media Lock Mode (`/mod_settings` မှ ဖွင့်နိုင်):** ဖွင့်ထားပါက Member များ ပုံ/Video/Sticker လုံးဝ ပို့ခွင့်မရှိဘဲ Admin များသာ ပို့နိုင်သည်။
+4. **Strict Media Lock vs. Homework Group စီမံခန့်ခွဲပုံ (တစ်ချက်နှိပ် Preset ၃ မျိုး):**
+   **👨‍💼 Admin Panel → 🛡️ ကျောင်းလုံခြုံရေး (Groups & Channels)** ထဲမှ Group တစ်ခုချင်းစီအတွက် အောက်ပါ Mode ၃ မျိုးကို ခလုတ်တစ်ချက်နှိပ်ရုံဖြင့် ပြောင်းလဲနိုင်သည် -
+   - **🛡️ Standard (`standard`):** ပုံမှန် K-12 Group (Links=AdminOnly, Harassment+NudeProof=ON, Clean Media=Allowed)
+   - **📚 Homework (`homework` — အိမ်စာ Group များအတွက်):**
+     - ကျောင်းသားများ **PDF ဖိုင်များ (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.txt`) နှင့် အိမ်စာဓာတ်ပုံများ** ပေးပို့ခွင့် ရှိသည်။ *(စားပွဲ/စာရွက်အလင်းကြောင့် Homework ဓာတ်ပုံများ False-positive မဖြစ်စေရန် ချိန်ညှိထားသည်)*
+     - သို့သော် **Link ပို့ခြင်း (Admin-only), မြန်မာ/အင်္ဂလိပ် ဆဲဆိုနှောင့်ယှက်ခြင်း, NSFW ဖိုင်အမည် (`nude.pdf` စသည်) နှင့် ကိုယ်လုံးတီးပုံများကိုမူ ဆက်လက်ပိတ်ပင်ဖျက်သိမ်းပေးသည်**။
+     - *(သတိပြုရန်: Telegram Group Settings → Permissions ထဲတွင်လည်း Members များအတွက် `Send Media (Photos & Files)` ကို ဖွင့်ထားပေးရန် လိုအပ်သည်)*
+   - **🔒 Lockdown (`lockdown` — စာသားသက်သက် Group များအတွက်):** Member များ ပုံ/Video/Sticker/File လုံးဝ ပို့ခွင့်မရှိဘဲ စာသားသက်သက်သာ ပို့နိုင်သည်။
 
 ### ၄.၄ Strike နှင့် Auto-Mute စနစ်
 - စည်းကမ်းချိုးဖောက်သည့် Message ကို ချက်ချင်း ဖျက်သိမ်းပြီး မြန်မာ+အင်္ဂလိပ် နှစ်ဘာသာဖြင့် သတိပေးစာ ပို့သည် (Spam မဖြစ်စေရန် Cooldown ထားရှိသည်)။
@@ -128,19 +139,14 @@ Photo, Video (Thumbnail), GIF/Animation, Video Note, Sticker, Document မျာ
 
 ### ၅.၂ Admin မှ Blocked Keywords များကို ပြင်ဆင်နည်း (Code ပြင်ရန် မလိုပါ!)
 
-#### နည်းလမ်း (၁) — Telegram Command ဖြင့် ချက်ချင်း ပြင်ဆင်ခြင်း
-- **တားမြစ်စကားလုံး အသစ်ထည့်ရန်:**  
-  `/banword <စကားလုံး>` (ဥပမာ - `/banword scammer` သို့မဟုတ် `/banword လောင်းကစား`)
-- **ထည့်ထားသော စကားလုံး ပြန်ဖယ်ရန်:**  
-  `/unbanword <စကားလုံး>`
-- **ထည့်ထားသည့် စာရင်းကြည့်ရန်:**  
-  `/banwords`
-- **Built-in စကားလုံး တစ်ခုကို ကျောင်းသင်ခန်းစာအတွက် ခြွင်းချက် (Whitelist) ပေးရန်:**  
-  `/allowword <စကားလုံး>` (ထိုစကားလုံးကို Moderation စစ်ဆေးမှုမှ ချန်လှပ်ပေးမည်)
-- **ခြွင်းချက် (Whitelist) ပြန်ဖယ်ရန် / စာရင်းကြည့်ရန်:**  
-  `/unallowword <စကားလုံး>` နှင့် `/allowwords`
-- **စာသားတစ်ခု ပိတ်ခံရမည်/မခံရမည် စမ်းသပ်ရန်:**  
-  `/test_mod <စမ်းသပ်လိုသော စာသား>`
+#### နည်းလမ်း (၁) — Admin Panel ခလုတ်များဖြင့် ချက်ချင်း ပြင်ဆင်ခြင်း (Command ရိုက်ရန် မလိုပါ!)
+Private DM တွင် **👨‍💼 Admin Panel → 🚫 စကားလုံး စီမံခန့်ခွဲမှု (Keywords)** ခလုတ်ကို နှိပ်၍ -
+- **➕ Add Blocked Word** နှိပ်ပြီး စကားလုံး ရိုက်ထည့်ရုံဖြင့် တားမြစ်စကားလုံး ထည့်နိုင်သည်။
+- **➖ Remove Blocked** နှိပ်ပြီး ဖျက်လိုသော စကားလုံး ခလုတ်ကို တစ်ချက်နှိပ်ရုံဖြင့် ဖယ်ရှားနိုင်သည်။
+- **➕ Add Whitelist Word / ➖ Remove Whitelist** ခလုတ်များဖြင့် ကျောင်းသင်ခန်းစာအတွက် ခြွင်းချက် (Whitelist) ထည့်/ဖယ် လုပ်နိုင်သည်။
+- **🧪 စာသား စမ်းသပ်မည်** ခလုတ်ဖြင့် စာသားတစ်ခု ပိတ်ခံရမည်/မခံရမည် စမ်းသပ်နိုင်သည်။
+
+*(အရေးပေါ် Group ထဲတွင် Command ဖြင့် သုံးလိုပါက `/banword <word>`, `/unbanword <word>`, `/banwords`, `/allowword <word>`, `/unallowword <word>`, `/allowwords`, `/test_mod <text>` တို့လည်း ဆက်လက် အလုပ်လုပ်ပါသည်)*
 
 #### နည်းလမ်း (၂) — Google Sheets `Settings` Tab မှ တိုက်ရိုက် ပြင်ဆင်ခြင်း
 `botData` Google Sheet ရှိ **`Settings`** Tab ထဲတွင် အောက်ပါ Key များကို တိုက်ရိုက် Edit လုပ်နိုင်သည် (Comma `,` ခြား၍ ရေးပါ) -
@@ -153,27 +159,17 @@ Photo, Video (Thumbnail), GIF/Animation, Video Note, Sticker, Document မျာ
 
 ---
 
-## ၆။ Admin Command များ အပြည့်အစုံ
+## ၆။ ခလုတ်မီနူးများ (Buttons) နှင့် Admin Commands
 
-*(Global `ADMIN_IDS` များ Private DM တွင် သုံးနိုင်ပြီး၊ Group Admin များ Group ထဲတွင် Moderation Command များကို သုံးနိုင်သည်)*
-
-| Command | လုပ်ဆောင်ချက် |
-|---|---|
-| `/admin` | Admin မီနူး အပြည့်အစုံ ပြသမည် |
-| `/stats` | ယနေ့နှင့် ဤလ (MMT) လှူဒါန်းငွေ စာရင်း (KBZ / Wave / NUG နှင့် တန်းအလိုက်) |
-| `/accounts` | တန်းအလိုက် ငွေလွှဲအကောင့်များ ကြည့်မည် |
-| `/broadcast` | Bot သုံးဖူးသူ အားလုံးထံ သတင်းစကား တစ်ပြိုင်နက် ပို့မည် |
-| `/mod_status` | Bot ပါဝင်နေသော Group/Channel အားလုံးနှင့် Bot ၏ Admin/Delete Permission စစ်မည် |
-| `/mod_settings` | `GLOBAL` သို့မဟုတ် Chat တစ်ခုချင်းအလိုက် Inline ခလုတ်များဖြင့် Rule များ ဖွင့်/ပိတ်မည် |
-| `/banword <word>` | တားမြစ်စကားလုံး အသစ်ထည့်မည် |
-| `/unbanword <word>` | Custom တားမြစ်စကားလုံး ဖယ်မည် |
-| `/banwords` | Custom တားမြစ်စကားလုံး စာရင်းကြည့်မည် |
-| `/allowword <word>` | ခြွင်းချက် (Whitelist) စကားလုံး ထည့်မည် |
-| `/unallowword <word>` | ခြွင်းချက် စကားလုံး ဖယ်မည် |
-| `/allowwords` | ခြွင်းချက် စကားလုံး စာရင်းကြည့်မည် |
-| `/mod_logs` | နောက်ဆုံး ဖျက်သိမ်း/Mute လုပ်ခဲ့သည့် မှတ်တမ်း ၁၀ ခု ကြည့်မည် |
-| `/unmute` | Group တွင် User ၏ Message ကို Reply ပြန်၍ `/unmute` (သို့) `/unmute <user_id>` ဖြင့် Mute ဖြုတ်မည် |
-| `/test_mod <text>` | စာသားတစ်ခုကို Link/Harassment/NSFW ဖမ်း/မဖမ်း စမ်းသပ်စစ်ဆေးမည် |
+Private DM တွင် Command များ အလွတ်ကျက်စရာမလိုဘဲ **👨‍💼 Admin Panel** ခလုတ်မှတဆင့် အောက်ပါတို့ကို ခလုတ်ဖြင့် တိုက်ရိုက် နှိပ်သုံးနိုင်ပါသည် -
+- **📊 စာရင်း (Stats)** (`/stats`) — ယနေ့နှင့် ဤလ (MMT) လှူဒါန်းငွေ စာရင်း
+- **💳 အကောင့်များ** (`/accounts`) — တန်းအလိုက် ငွေလွှဲအကောင့်များ
+- **📢 Broadcast ပို့မည်** (`/broadcast`) — Bot သုံးဖူးသူ အားလုံးထံ သတင်းစကား ပို့မည်
+- **🛡️ ကျောင်းလုံခြုံရေး (Groups & Channels)** (`/mod_status`, `/mod_settings`) — Group/Channel တစ်ခုချင်းစီအတွက် `Standard` / `Homework` / `Lockdown` ခလုတ်များနှင့် Toggle များ ပြင်မည်
+- **🚫 စကားလုံး စီမံခန့်ခွဲမှု (Keywords)** (`/banword`, `/unbanword`, `/allowword`, `/unallowword`) — Blocked & Whitelist စကားလုံးများ ခလုတ်ဖြင့် ထည့်/ဖယ် လုပ်မည်
+- **📜 မှတ်တမ်းများ (Logs)** (`/mod_logs`) — နောက်ဆုံး ဖျက်သိမ်း/Mute မှတ်တမ်း ၁၀ ခု
+- **🧪 စာသား စမ်းသပ်မည်** (`/test_mod <text>`) — စာသားစစ်ဆေးမှု စမ်းသပ်မည်
+- **Group တွင် Mute ဖြုတ်ရန်:** User ၏ Message ကို Reply ပြန်၍ `/unmute` (သို့) `/unmute <user_id>`
 
 ---
 
@@ -184,7 +180,7 @@ Photo, Video (Thumbnail), GIF/Animation, Video Note, Sticker, Document မျာ
 3. **`Settings`:** `Key`, `Value` (`welcome_message`, `thank_you_message`, `mod_banned_words`, `mod_allowed_words`)
 4. **`Users`:** `User ID`, `Username`, `First Seen`
 5. **`Monitored Chats`:** Bot စောင့်ကြည့်နေသော Group/Channel စာရင်း (`Chat ID`, `Title`, `Type`, `Status`, `Updated At`)
-6. **`Moderation Settings`:** `GLOBAL` နှင့် Chat တစ်ခုချင်းစီ၏ Setting များ (`Links Admin Only`, `Harassment Proof`, `Nude Proof`, `Media Lock`, `Auto Mute Strikes`, `Warn In Chat`)
+6. **`Moderation Settings`:** `GLOBAL` နှင့် Chat တစ်ခုချင်းစီ၏ Setting များ (`Links Admin Only`, `Harassment Proof`, `Nude Proof`, `Media Lock`, `Auto Mute Strikes`, `Warn In Chat`, `Updated At`, `Homework Mode`)
 7. **`Moderation Logs`:** စည်းကမ်းချိုးဖောက်မှု မှတ်တမ်းများ
 
 ---

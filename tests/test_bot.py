@@ -692,12 +692,14 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.orig_gf = app.bot.get_file
         self.orig_dl = app.bot.download_file
         self.orig_edit = app.bot.edit_message_text
+        self.orig_restrict = app.bot.restrict_chat_member
 
         app.bot.send_message = MagicMock(return_value=MagicMock(message_id=777))
         app.bot.send_document = MagicMock()
         app.bot.delete_message = MagicMock()
         app.bot.answer_callback_query = MagicMock()
         app.bot.edit_message_text = MagicMock()
+        app.bot.restrict_chat_member = MagicMock()
         app.bot.get_me = MagicMock(return_value=MagicMock(id=888888))
         member_ok = MagicMock()
         member_ok.status = "member"
@@ -715,6 +717,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.bot.get_file = self.orig_gf
         app.bot.download_file = self.orig_dl
         app.bot.edit_message_text = self.orig_edit
+        app.bot.restrict_chat_member = self.orig_restrict
         self.ss_patcher.stop()
         sheets.clear_caches()
 
@@ -941,6 +944,112 @@ class TestEndToEndBotFlows(unittest.TestCase):
         ok_h.do_POST()
         self.assertEqual(ok_h.status_code, 200)
         app.bot.delete_message.assert_called_with(-100555666, 91)
+
+    def test_button_driven_dm_and_admin_panel_flows(self):
+        uid = 5050
+        admin_uid = 999001
+
+        # 1. Student taps persistent bottom buttons (no slash commands!)
+        app.handle_text(_make_message(text=MSG.BTN_DONATE, chat_type="private", chat_id=uid, user_id=uid))
+        self.assertIn("Welcome to School Bot", app.bot.send_message.call_args[0][1])
+
+        app.handle_text(_make_message(text=MSG.BTN_CANCEL, chat_type="private", chat_id=uid, user_id=uid))
+        self.assertEqual(state.get_step(uid), "idle")
+
+        # 2. Admin taps Admin Panel button -> opens inline dashboard
+        app.handle_text(_make_message(text=MSG.BTN_ADMIN_PANEL, chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+        self.assertIn("Admin Control Panel", app.bot.send_message.call_args[0][1])
+
+        def _cb(data_str):
+            c = MagicMock()
+            c.id = f"cb_{data_str}"
+            c.from_user = _make_user(admin_uid, "Admin", "", "admin")
+            c.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=999)
+            c.data = data_str
+            return c
+
+        # 3. Admin navigates Stats -> Keywords -> Add Ban -> Remove Ban via tap -> Test Filter
+        app.handle_callback(_cb("adm_stats"))
+        app.bot.edit_message_text.assert_called()
+
+        app.handle_callback(_cb("kw_add_ban"))
+        self.assertEqual(state.get_step(admin_uid), "admin_add_banword")
+        app.handle_text(_make_message(text="scamword", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+        self.assertIn("scamword", sheets.get_custom_banned_words())
+
+        app.handle_callback(_cb("kw_rm_ban:0"))
+        self.assertNotIn("scamword", sheets.get_custom_banned_words())
+
+        app.handle_callback(_cb("adm_test_mod"))
+        self.assertEqual(state.get_step(admin_uid), "admin_test_mod")
+        app.handle_text(_make_message(text="https://test.com", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+        self.assertIn("YES", app.bot.send_message.call_args[0][1])
+
+    def test_homework_mode_allows_pdfs_and_hw_photos_while_blocking_links_and_nsfw(self):
+        admin_uid = 999001
+        hw_chat_id = -100777111
+
+        def _cb(data_str):
+            c = MagicMock()
+            c.id = f"cb_{data_str}"
+            c.from_user = _make_user(admin_uid, "Admin", "", "admin")
+            c.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=500)
+            c.data = data_str
+            return c
+
+        # 1. Admin taps "📚 Homework" preset for hw_chat_id
+        app.handle_callback(_cb(f"mod_preset:{hw_chat_id}:homework"))
+        cfg = sheets.get_chat_mod_settings(hw_chat_id)
+        self.assertTrue(cfg["homework_mode"])
+        self.assertFalse(cfg["media_lock"])
+        self.assertTrue(cfg["links_admin_only"])
+        self.assertTrue(cfg["nude_proof"])
+
+        # 2. Student sends a PDF homework file (even with thumbnail) -> ALLOWED!
+        pdf_doc = MagicMock()
+        pdf_doc.file_name = "Grade9_Math_Homework.pdf"
+        pdf_doc.mime_type = "application/pdf"
+        pdf_doc.file_size = 250_000
+        pdf_doc.thumbnail = MagicMock(file_id="thumb_pdf")
+        pdf_msg = _make_message(chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=401, document=pdf_doc)
+        app.handle_group_message(pdf_msg)
+        app.bot.delete_message.assert_not_called()
+
+        # 3. Student sends a warm-lit homework photo on a desk (30% bright paper + warm wood background) -> ALLOWED!
+        im = Image.new("RGB", (200, 200), (195, 145, 110))
+        d = ImageDraw.Draw(im)
+        d.rectangle([40, 40, 160, 160], fill=(242, 242, 238))  # white notebook paper (~36% white ratio)
+        hw_buf = io.BytesIO()
+        im.save(hw_buf, format="JPEG")
+        app.bot.download_file.return_value = hw_buf.getvalue()
+        hw_photo = _make_message(
+            chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=402,
+            photo=[MagicMock(file_id="hw_p1", file_size=2000)],
+        )
+        app.handle_group_message(hw_photo)
+        app.bot.delete_message.assert_not_called()
+
+        # 4. Student sends an NSFW PDF filename -> STILL BLOCKED!
+        bad_pdf = MagicMock()
+        bad_pdf.file_name = "nude_leaks.pdf"
+        bad_pdf.mime_type = "application/pdf"
+        bad_pdf.file_size = 1000
+        bad_pdf.thumbnail = None
+        app.handle_group_message(_make_message(chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=403, document=bad_pdf))
+        app.bot.delete_message.assert_called_with(hw_chat_id, 403)
+
+        # 5. Student sends a PDF with spam link in caption -> STILL BLOCKED!
+        cap_pdf = _make_message(
+            chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=404,
+            document=pdf_doc, caption="Download answers https://spam-site.com",
+        )
+        app.handle_group_message(cap_pdf)
+        app.bot.delete_message.assert_called_with(hw_chat_id, 404)
+
+        # 6. Admin switches group to "🔒 Lockdown" -> even clean PDF blocked!
+        app.handle_callback(_cb(f"mod_preset:{hw_chat_id}:lockdown"))
+        app.handle_group_message(_make_message(chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=405, document=pdf_doc))
+        app.bot.delete_message.assert_called_with(hw_chat_id, 405)
 
 
 if __name__ == "__main__":

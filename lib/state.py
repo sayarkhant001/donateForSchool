@@ -2,15 +2,18 @@
 lib/state.py — In-memory conversation state & strike manager.
 
 State machine steps:
-  idle               → not in a flow
-  waiting_student_id → asked for student ID (e.g. G9A001)
-  waiting_class      → asked to choose class
-  waiting_method     → asked to choose KBZ, Wave, or NUG
-  waiting_amount     → asked to type amount
-  waiting_screenshot → asked to send payment screenshot
-  waiting_cert_name  → user tapped custom certificate name button
-  processing         → screenshot received, OCR/Drive/Sheets running
-  admin_broadcast    → admin typed /broadcast, waiting for message text
+  idle                → not in a flow
+  waiting_student_id  → asked for student ID (e.g. G9A001)
+  waiting_class       → asked to choose class
+  waiting_method      → asked to choose KBZ, Wave, or NUG
+  waiting_amount      → asked to type amount
+  waiting_screenshot  → asked to send payment screenshot
+  waiting_cert_name   → user tapped custom certificate name button
+  processing          → screenshot received, OCR/Drive/Sheets running
+  admin_broadcast     → admin tapped Broadcast, waiting for message text
+  admin_add_banword   → admin tapped Add Blocked Word, waiting for text
+  admin_add_allowword → admin tapped Add Whitelist Word, waiting for text
+  admin_test_mod      → admin tapped Test Filter, waiting for sample text
 """
 import time
 from typing import Optional
