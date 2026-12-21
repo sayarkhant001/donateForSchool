@@ -1276,6 +1276,30 @@ class TestEndToEndBotFlows(unittest.TestCase):
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["current_month_tab"], sheets.month_tab_name())
 
+            # Also verify api/index.py handler GET /api/cron dispatch (for single-entrypoint Vercel routing)
+            class FakeIndexCron(app.handler):
+                def __init__(self):
+                    self.path = "/api/cron"
+                    self.headers = {"Authorization": "Bearer cron-secret-123"}
+                    self.wfile = io.BytesIO()
+                    self.status_code = None
+
+                def send_response(self, code, message=None):
+                    self.status_code = code
+
+                def send_header(self, keyword, value):
+                    pass
+
+                def end_headers(self):
+                    pass
+
+            idx_cron = FakeIndexCron()
+            idx_cron.do_GET()
+            self.assertEqual(idx_cron.status_code, 200)
+            idx_payload = json.loads(idx_cron.wfile.getvalue().decode("utf-8"))
+            self.assertTrue(idx_payload["ok"])
+            self.assertIn("synced_months", idx_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

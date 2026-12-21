@@ -10,6 +10,7 @@ Routes:
 import html
 import io
 import json
+import os
 import re
 import time
 import telebot
@@ -1835,7 +1836,29 @@ class handler(BaseHTTPRequestHandler):
         if "setup" in path:
             try:
                 sheets.setup_sheets()
-                self._send(200, json.dumps({"ok": True, "msg": "Sheets setup complete"}))
+                self._send(200, json.dumps({
+                    "ok": True,
+                    "msg": "Sheets setup complete — Donations, Admins, and monthly summary tabs initialized",
+                    "current_month_tab": sheets.month_tab_name(),
+                    "admins_count": len(sheets.get_admins(active_only=True)),
+                }, ensure_ascii=False))
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)}))
+            return
+
+        if "cron" in path:
+            cron_secret = os.getenv("CRON_SECRET", "").strip()
+            if cron_secret and self.headers.get("Authorization", "").strip() != f"Bearer {cron_secret}":
+                self._send(401, json.dumps({"ok": False, "error": "Unauthorized"}))
+                return
+            try:
+                sheets.setup_sheets()
+                monthly_results = sheets.sync_all_monthly_sheets()
+                self._send(200, json.dumps({
+                    "ok": True,
+                    "current_month_tab": sheets.month_tab_name(),
+                    "synced_months": monthly_results,
+                }, ensure_ascii=False))
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e)}))
             return
