@@ -14,6 +14,7 @@ State machine steps:
   admin_add_banword   → admin tapped Add Blocked Word, waiting for text
   admin_add_allowword → admin tapped Add Whitelist Word, waiting for text
   admin_test_mod      → admin tapped Test Filter, waiting for sample text
+  admin_register_chat → admin tapped Register Existing Chat, waiting for @username/ID/forward
 """
 import time
 from typing import Optional

@@ -693,6 +693,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.orig_dl = app.bot.download_file
         self.orig_edit = app.bot.edit_message_text
         self.orig_restrict = app.bot.restrict_chat_member
+        self.orig_get_chat = app.bot.get_chat
 
         app.bot.send_message = MagicMock(return_value=MagicMock(message_id=777))
         app.bot.send_document = MagicMock()
@@ -700,7 +701,8 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.bot.answer_callback_query = MagicMock()
         app.bot.edit_message_text = MagicMock()
         app.bot.restrict_chat_member = MagicMock()
-        app.bot.get_me = MagicMock(return_value=MagicMock(id=888888))
+        app.bot.get_chat = MagicMock(return_value=_make_chat(-100888999, "supergroup", "G10 Homework"))
+        app.bot.get_me = MagicMock(return_value=MagicMock(id=888888, username="khantsschoolassistantbot"))
         member_ok = MagicMock()
         member_ok.status = "member"
         app.bot.get_chat_member = MagicMock(return_value=member_ok)
@@ -718,6 +720,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.bot.download_file = self.orig_dl
         app.bot.edit_message_text = self.orig_edit
         app.bot.restrict_chat_member = self.orig_restrict
+        app.bot.get_chat = self.orig_get_chat
         self.ss_patcher.stop()
         sheets.clear_caches()
 
@@ -1050,6 +1053,54 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.handle_callback(_cb(f"mod_preset:{hw_chat_id}:lockdown"))
         app.handle_group_message(_make_message(chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=405, document=pdf_doc))
         app.bot.delete_message.assert_called_with(hw_chat_id, 405)
+
+    def test_quick_add_deep_links_register_and_onboarding_card(self):
+        admin_uid = 999001
+
+        def _cb(data_str):
+            c = MagicMock()
+            c.id = f"cb_{data_str}"
+            c.from_user = _make_user(admin_uid, "Admin", "", "admin")
+            c.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=600)
+            c.data = data_str
+            return c
+
+        # 1. Quick-Add view includes official startgroup & startchannel deep links with admin rights
+        app.handle_callback(_cb("adm_add_chat"))
+        kb = app.bot.edit_message_text.call_args[1]["reply_markup"]
+        urls = [btn.url for row in kb.keyboard for btn in row if getattr(btn, "url", None)]
+        self.assertTrue(any("startgroup=guard&admin=delete_messages+restrict_members" in u for u in urls), urls)
+        self.assertTrue(any("startchannel&admin=delete_messages+post_messages+edit_messages" in u for u in urls), urls)
+
+        # 2. Manual registration via forwarded channel post or ID/username
+        app.handle_callback(_cb("adm_register_chat"))
+        self.assertEqual(state.get_step(admin_uid), "admin_register_chat")
+        fwd_msg = _make_message(text="fwd post", chat_type="private", chat_id=admin_uid, user_id=admin_uid)
+        fwd_msg.forward_from_chat = _make_chat(-100888999, "supergroup", "G10 Homework")
+        app.handle_text(fwd_msg)
+        self.assertEqual(state.get_step(admin_uid), "idle")
+        self.assertIn("G10 Homework", app.bot.send_message.call_args[0][1])
+
+        # 3. my_chat_member addition triggers 1-tap onboarding card with presets
+        adm_member = MagicMock()
+        adm_member.status = "administrator"
+        adm_member.can_delete_messages = True
+        adm_member.can_restrict_members = True
+        app.bot.get_chat_member.return_value = adm_member
+
+        ev = MagicMock()
+        ev.chat = _make_chat(-100999777, "supergroup", "Grade 11 Physics")
+        ev.new_chat_member = adm_member
+        ev.from_user = _make_user(admin_uid, "Admin", "", "admin")
+        app.handle_my_chat_member(ev)
+
+        onboard_text = app.bot.send_message.call_args[0][1]
+        onboard_kb = app.bot.send_message.call_args[1]["reply_markup"]
+        self.assertIn("Grade 11 Physics", onboard_text)
+        cbs = [btn.callback_data for row in onboard_kb.keyboard for btn in row]
+        self.assertIn("mod_preset:-100999777:homework", cbs)
+        self.assertIn("mod_preset:-100999777:standard", cbs)
+        self.assertIn("mod_preset:-100999777:lockdown", cbs)
 
 
 if __name__ == "__main__":

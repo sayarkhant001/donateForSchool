@@ -187,9 +187,12 @@ Private DM တွင် Command များ အလွတ်ကျက်စရ�
 
 ## ၈။ Group/Channel များတွင် Bot ထည့်သွင်းခြင်းနှင့် Deploy လမ်းညွှန်
 
-1. **Group / Channel များတွင် Admin ခန့်အပ်ပါ:**
-   - `@khantsschoolassistantbot` ကို ကျောင်း Group နှင့် Channel အားလုံးတွင် **Administrator** အဖြစ် ထည့်သွင်းပြီး **Delete Messages** နှင့် **Ban / Restrict Users** Permission များ ဖွင့်ပေးပါ။
-   - *(Bot တွင် Group Privacy Mode ဖွင့်ထားပါက Admin မဟုတ်လျှင် Member စာများကို ဖတ်၍မရပါ — ထို့ကြောင့် Admin ခန့်ရန် မဖြစ်မနေ လိုအပ်သည်)*
+1. **အလွယ်ကူဆုံး 1-Tap နည်းလမ်းဖြင့် Group / Channel များ ထည့်သွင်းပါ (Admin Permission အလိုအလျောက်ပါဝင်သည်):**
+   - Bot DM ထဲရှိ **👨‍💼 Admin Panel → ➕ Group / Channel ထည့်မည်** ကို နှိပ်ပါ။
+   - **➕ Add to Group (Auto-Admin)** (သို့) **📢 Add to Channel (Auto-Admin)** ခလုတ်ကို နှိပ်ပြီး မိမိထည့်လိုသော ကျောင်း Group/Channel ကို ရွေးလိုက်ရုံဖြင့် `Delete Messages` နှင့် `Restrict/Ban Members` Permission များ အလိုအလျောက် ရွေးချယ်ပြီးသားဖြင့် Admin ခန့်ပြီးသား ဖြစ်သွားပါမည်။
+   - Bot ထည့်လိုက်သည်နှင့် Admin DM ထဲသို့ **🛡️ Standard / 📚 Homework / 🔒 Lockdown** ခလုတ် ၃ ခုပါ Onboarding Card ချက်ချင်း ဝင်လာမည်ဖြစ်၍ Group ၁ ခုချင်းစီကို တစ်ချက်နှိပ်ရုံဖြင့် ချက်ချင်း Setup လုပ်နိုင်သည်။
+   - Bot ထည့်ပြီးသား Group/Channel များကိုပါ စာရင်းသွင်းလိုပါက **🔗 Register Existing Chat** ကို နှိပ်ပြီး Post ၁ ခု Forward လုပ်ခြင်း (သို့) `@username` / `-100...` ID ရိုက်ထည့်ခြင်းဖြင့် ချက်ချင်း စာရင်းသွင်းနိုင်သည်။
+   - *(အကယ်၍ `GLOBAL` Policy ကို ချိန်ညှိထားပါက အသစ်ထည့်သမျှ Group/Channel တိုင်းတွင် ထို GLOBAL စည်းမျဉ်းများ အလိုအလျောက် သက်ရောက်မည်ဖြစ်ပြီး Homework Group များကိုသာ `📚 Homework` နှိပ်ပြောင်းပေးရုံသာ လိုအပ်ပါသည်)*
 2. **Vercel Setup & Environment Variables:**
    - `BOT_TOKEN`, `ADMIN_IDS`, `ALLOWED_CHAT_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON_BASE64`, `GOOGLE_SPREADSHEET_ID`, `GOOGLE_DRIVE_FOLDER_ID`, `OCR_SPACE_API_KEY`, `WEBHOOK_SECRET`, `RATE_LIMIT_SECONDS`
    - *(Optional AI Image/Text Moderation အတွက် `SIGHTENGINE_API_USER`/`SIGHTENGINE_API_SECRET` သို့မဟုတ် `OPENAI_API_KEY` သို့မဟုတ် Valid `AIza...` `GEMINI_API_KEY` ထည့်နိုင်သည်)*

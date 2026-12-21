@@ -19,26 +19,43 @@ _admin_cache: dict[tuple[int, int], tuple[float, bool]] = {}
 # { chat_id: (timestamp, linked_chat_id) }
 _linked_chat_cache: dict[int, tuple[float, int | None]] = {}
 _bot_id_cache: int | None = None
+_bot_username_cache: str | None = None
 
 
 def clear_security_caches():
-    global _bot_id_cache
+    global _bot_id_cache, _bot_username_cache
     _admin_cache.clear()
     _linked_chat_cache.clear()
     _bot_id_cache = None
+    _bot_username_cache = None
 
 
 def get_bot_id(bot: telebot.TeleBot) -> int | None:
-    global _bot_id_cache
+    global _bot_id_cache, _bot_username_cache
     if _bot_id_cache is not None:
         return _bot_id_cache
     try:
         me = bot.get_me()
         _bot_id_cache = me.id
+        _bot_username_cache = getattr(me, "username", None)
         return _bot_id_cache
     except Exception as e:
         print(f"[security] get_me failed: {e}")
         return None
+
+
+def get_bot_username(bot: telebot.TeleBot) -> str:
+    global _bot_id_cache, _bot_username_cache
+    if _bot_username_cache:
+        return _bot_username_cache
+    try:
+        me = bot.get_me()
+        _bot_id_cache = me.id
+        _bot_username_cache = getattr(me, "username", "") or ""
+        return _bot_username_cache
+    except Exception as e:
+        print(f"[security] get_me(username) failed: {e}")
+        return ""
 
 
 def invalidate_admin_cache(chat_id: int | None = None, user_id: int | None = None):

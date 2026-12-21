@@ -268,6 +268,7 @@ def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
     )
     kb.add(
         telebot.types.InlineKeyboardButton("🛡️ ကျောင်းလုံခြုံရေး (Groups & Channels)", callback_data="mod_chats"),
+        telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
     )
     kb.add(
         telebot.types.InlineKeyboardButton("🚫 စကားလုံး စီမံခန့်ခွဲမှု (Keywords)", callback_data="adm_keywords"),
@@ -372,9 +373,33 @@ def _build_word_remove_view(kind: str) -> tuple[str, telebot.types.InlineKeyboar
     return text, kb
 
 
+def _build_add_chat_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    bot_uname = security.get_bot_username(bot) or "khantsschoolassistantbot"
+    group_url = f"https://t.me/{bot_uname}?startgroup=guard&admin=delete_messages+restrict_members"
+    channel_url = f"https://t.me/{bot_uname}?startchannel&admin=delete_messages+post_messages+edit_messages"
+    text = (
+        "➕ <b>Quick-Add Group or Channel</b>\n"
+        "─────────────────────\n"
+        "အောက်ပါ ခလုတ်ကို နှိပ်လိုက်ရုံဖြင့် Admin Permission များ (Delete + Restrict) အလိုအလျောက် ရွေးချယ်ပြီးသားဖြင့် Group/Channel ထဲသို့ တစ်ခါတည်း ထည့်သွင်းနိုင်ပါသည် 👇\n\n"
+        "1️⃣ <b>Add to Group</b> — Group ရွေးပြီး တစ်ချက်နှိပ်ရုံဖြင့် Admin ခန့်ပြီးသား ဖြစ်မည်။\n"
+        "2️⃣ <b>Add to Channel</b> — Channel ရွေးပြီး တစ်ချက်နှိပ်ရုံဖြင့် Admin ခန့်ပြီးသား ဖြစ်မည်။\n"
+        "3️⃣ <b>Register Existing Chat</b> — Bot ထည့်ပြီးသား Group/Channel ကို ချက်ချင်း စာရင်းသွင်းရန်။"
+    )
+    kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        telebot.types.InlineKeyboardButton("➕ Add to Group (Auto-Admin)", url=group_url),
+        telebot.types.InlineKeyboardButton("📢 Add to Channel (Auto-Admin)", url=channel_url),
+        telebot.types.InlineKeyboardButton("🔗 Register Existing Chat (@username / Forward)", callback_data="adm_register_chat"),
+        telebot.types.InlineKeyboardButton("🛡️ Protected Chats", callback_data="mod_chats"),
+        telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"),
+    )
+    return text, kb
+
+
 def _build_mod_chats_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
     chats = sheets.get_monitored_chats()
     kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည် (Quick Add)", callback_data="adm_add_chat"))
     kb.add(telebot.types.InlineKeyboardButton("🌐 GLOBAL Default (All Chats)", callback_data="mod_select:GLOBAL"))
     for c in chats:
         cid_str = str(c.get("Chat ID", "")).strip()
@@ -702,16 +727,37 @@ def handle_my_chat_member(event: telebot.types.ChatMemberUpdated):
 
     sheets.register_monitored_chat(chat.id, title, ctype, "active")
     perms = security.get_bot_chat_permissions(bot, chat.id)
+    can_del = perms.get("can_delete_messages", False)
+    can_res = perms.get("can_restrict_members", False)
+    perm_warn = ""
+    if not can_del:
+        perm_warn = "\n⚠️ <b>Action Needed:</b> Give the bot <b>Delete Messages</b> admin permission so it can remove links/harassment/NSFW!"
     notice = (
-        f"🛡️ <b>K-12 Guard Updated</b>\n"
-        f"💬 Chat: {html.escape(title)} (<code>{chat.id}</code>, {ctype})\n"
-        f"📌 Bot Status: <code>{new_status}</code> | "
-        f"Can Delete: <b>{perms.get('can_delete_messages')}</b> | "
-        f"Can Restrict: <b>{perms.get('can_restrict_members')}</b>"
+        f"🛡️ <b>K-12 Guard Activated!</b>\n"
+        f"💬 Chat: <b>{html.escape(title)}</b> (<code>{chat.id}</code>, {ctype})\n"
+        f"📌 Status: <code>{new_status}</code> | "
+        f"Delete: <b>{'✅' if can_del else '❌'}</b> | "
+        f"Restrict: <b>{'✅' if can_res else '❌'}</b>"
+        f"{perm_warn}\n\n"
+        f"👇 <b>Choose protection profile for this chat:</b>"
     )
-    for admin_id in config.ADMIN_IDS:
+    kb = telebot.types.InlineKeyboardMarkup(row_width=3)
+    kb.add(
+        telebot.types.InlineKeyboardButton("🛡️ Standard", callback_data=f"mod_preset:{chat.id}:standard"),
+        telebot.types.InlineKeyboardButton("📚 Homework", callback_data=f"mod_preset:{chat.id}:homework"),
+        telebot.types.InlineKeyboardButton("🔒 Lockdown", callback_data=f"mod_preset:{chat.id}:lockdown"),
+    )
+    kb.row_width = 1
+    kb.add(telebot.types.InlineKeyboardButton("⚙️ Full Settings", callback_data=f"mod_select:{chat.id}"))
+
+    recipients = set(config.ADMIN_IDS)
+    adder_uid = getattr(getattr(event, "from_user", None), "id", None)
+    if adder_uid and security.is_admin(adder_uid):
+        recipients.add(adder_uid)
+
+    for admin_id in recipients:
         try:
-            bot.send_message(admin_id, notice, parse_mode="HTML")
+            bot.send_message(admin_id, notice, parse_mode="HTML", reply_markup=kb)
         except Exception:
             pass
 
@@ -1027,6 +1073,29 @@ def handle_callback(call: telebot.types.CallbackQuery):
         bot.send_message(
             chat_id,
             "🧪 စစ်ဆေးစမ်းသပ်လိုသော စာသား (English / Burmese) ကို ရိုက်ထည့်ပေးပို့ပါ 👇",
+            reply_markup=kb,
+        )
+        return
+
+    if data == "adm_add_chat":
+        if not security.is_admin(user_id):
+            return
+        text, kb = _build_add_chat_view()
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data == "adm_register_chat":
+        if not security.is_admin(user_id):
+            return
+        state.set_step(user_id, "admin_register_chat")
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
+        bot.send_message(
+            chat_id,
+            "🔗 Bot ထည့်သွင်းပြီးသား Channel/Group ကို ချက်ချင်း စာရင်းသွင်းရန်:\n\n"
+            "• ထို Channel/Group မှ Post တစ်ခုကို <b>Forward</b> လုပ်ပို့ပါ (သို့)\n"
+            "• <code>@channelusername</code> (သို့) <code>-100...</code> Chat ID ရိုက်ထည့်ပါ 👇",
+            parse_mode="HTML",
             reply_markup=kb,
         )
         return
@@ -1375,6 +1444,38 @@ def handle_text(message: telebot.types.Message):
             parse_mode="HTML",
             reply_markup=kb,
         )
+        return
+
+    if step == "admin_register_chat" and security.is_admin(user_id):
+        state.reset(user_id)
+        fwd_chat = getattr(message, "forward_from_chat", None)
+        if not fwd_chat and getattr(message, "forward_origin", None):
+            fwd_chat = getattr(message.forward_origin, "chat", None)
+
+        chat_ref: int | str = fwd_chat.id if fwd_chat else text.strip()
+        if isinstance(chat_ref, str) and chat_ref.lstrip("-").isdigit():
+            chat_ref = int(chat_ref)
+
+        try:
+            chat_obj = bot.get_chat(chat_ref)
+            title = getattr(chat_obj, "title", None) or str(chat_obj.id)
+            ctype = getattr(chat_obj, "type", "group")
+            sheets.register_monitored_chat(chat_obj.id, title, ctype, "active")
+            s_text, s_kb = _build_mod_settings_view(str(chat_obj.id), show_back=True)
+            bot.send_message(
+                chat_id,
+                f"✅ Registered: <b>{html.escape(title)}</b>\n\n{s_text}",
+                parse_mode="HTML",
+                reply_markup=s_kb,
+            )
+        except Exception as e:
+            err_text, err_kb = _build_add_chat_view()
+            bot.send_message(
+                chat_id,
+                f"❌ Chat မတွေ့ပါ (Bot ကို ထို Group/Channel ထဲ ဦးစွာ ထည့်သွင်းပါ):\n<code>{html.escape(str(e)[:180])}</code>\n\n{err_text}",
+                parse_mode="HTML",
+                reply_markup=err_kb,
+            )
         return
 
     # ── Custom certificate name input ─────────────────────────────────────────
