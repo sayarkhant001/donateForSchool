@@ -40,3 +40,9 @@ service_account.json
 *-service-account*.json
 donate-for-school-*.json
 *.serviceaccount.json
+
+.vercel
+.env*
+
+*.xlsx
+Monthly Donor Certi/24.png

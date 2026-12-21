@@ -1,0 +1,917 @@
+"""
+tests/test_bot.py — Comprehensive offline test suite for DonatingBot,
+PDF Certificate Generation, and the K-12 Bilingual Security & Moderation System.
+
+Run with:
+    python -m unittest discover -s tests -v
+"""
+import base64
+import io
+import json
+import os
+import sys
+import types
+import unittest
+from unittest.mock import MagicMock, patch
+
+from PIL import Image, ImageDraw
+
+# Ensure repo root is on sys.path and set dummy test env vars BEFORE importing lib.config
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+_DUMMY_SA = base64.b64encode(json.dumps({
+    "type": "service_account",
+    "project_id": "test-project",
+    "private_key_id": "test-key-id",
+    "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\n-----END PRIVATE KEY-----\n",
+    "client_email": "test@test-project.iam.gserviceaccount.com",
+    "client_id": "1234567890",
+    "token_uri": "https://oauth2.googleapis.com/token",
+}).encode("utf-8")).decode("ascii")
+
+os.environ["BOT_TOKEN"] = "123456:TEST_TOKEN"
+os.environ["ADMIN_IDS"] = "999001,999002"
+os.environ["ALLOWED_CHAT_ID"] = "-100111222333"
+os.environ["WEBHOOK_SECRET"] = "test-webhook-secret"
+os.environ["GOOGLE_SPREADSHEET_ID"] = "dummy-sheet-id"
+os.environ["GOOGLE_DRIVE_FOLDER_ID"] = "dummy-drive-folder"
+os.environ["GOOGLE_SERVICE_ACCOUNT_JSON_BASE64"] = _DUMMY_SA
+os.environ["OCR_SPACE_API_KEY"] = "test-ocr-key"
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["OPENAI_API_KEY"] = ""
+os.environ["SIGHTENGINE_API_USER"] = ""
+os.environ["SIGHTENGINE_API_SECRET"] = ""
+os.environ["RATE_LIMIT_SECONDS"] = "60"
+os.environ["MOD_WARN_COOLDOWN_SECONDS"] = "0"
+os.environ["MOD_AUTO_MUTE_STRIKES"] = "3"
+
+import telebot
+import api.index as app
+from lib import cert, messages as MSG, moderation, security, sheets, state, vision
+
+
+# ─── Test Helpers ─────────────────────────────────────────────────────────────
+
+class FakeWorksheet:
+    """In-memory mock of gspread.Worksheet."""
+
+    def __init__(self, title: str, rows: list[list[str]] | None = None):
+        self.title = title
+        self.rows: list[list[str]] = [list(r) for r in (rows or [])]
+
+    def row_values(self, row_idx: int) -> list[str]:
+        if 1 <= row_idx <= len(self.rows):
+            return list(self.rows[row_idx - 1])
+        return []
+
+    def col_values(self, col_idx: int) -> list[str]:
+        return [r[col_idx - 1] if len(r) >= col_idx else "" for r in self.rows]
+
+    def get_all_values(self) -> list[list[str]]:
+        return [list(r) for r in self.rows]
+
+    def get_all_records(self) -> list[dict]:
+        if len(self.rows) <= 1:
+            return []
+        headers = self.rows[0]
+        out = []
+        for r in self.rows[1:]:
+            rec = {}
+            for i, h in enumerate(headers):
+                rec[h] = r[i] if i < len(r) else ""
+            out.append(rec)
+        return out
+
+    def append_row(self, values: list, value_input_option: str = "USER_ENTERED"):
+        self.rows.append([str(v) for v in values])
+
+    def update_cell(self, row_idx: int, col_idx: int, val):
+        while len(self.rows) < row_idx:
+            self.rows.append([])
+        row = self.rows[row_idx - 1]
+        while len(row) < col_idx:
+            row.append("")
+        row[col_idx - 1] = str(val)
+
+    def update(self, range_name: str, values: list[list]):
+        # Supports e.g. "A2:E2"
+        start_cell = range_name.split(":")[0]
+        row_num = int("".join(c for c in start_cell if c.isdigit()))
+        while len(self.rows) < row_num:
+            self.rows.append([])
+        self.rows[row_num - 1] = [str(v) for v in values[0]]
+
+
+class FakeSpreadsheet:
+    def __init__(self, initial: dict[str, list[list[str]]] | None = None):
+        self.tabs: dict[str, FakeWorksheet] = {
+            k: FakeWorksheet(k, v) for k, v in (initial or {}).items()
+        }
+
+    def worksheet(self, name: str) -> FakeWorksheet:
+        if name not in self.tabs:
+            import gspread
+            raise gspread.WorksheetNotFound(name)
+        return self.tabs[name]
+
+    def add_worksheet(self, title: str, rows: int = 1000, cols: int = 10) -> FakeWorksheet:
+        ws = FakeWorksheet(title)
+        self.tabs[title] = ws
+        return ws
+
+
+def _make_user(uid: int = 1001, first_name: str = "Hnin", last_name: str = "Wai", username: str = "hninwai"):
+    u = MagicMock(spec=telebot.types.User)
+    u.id = uid
+    u.first_name = first_name
+    u.last_name = last_name
+    u.username = username
+    return u
+
+
+def _make_chat(cid: int = -100555666, ctype: str = "supergroup", title: str = "Grade 9 Class"):
+    c = MagicMock(spec=telebot.types.Chat)
+    c.id = cid
+    c.type = ctype
+    c.title = title
+    c.linked_chat_id = None
+    return c
+
+
+def _make_message(
+    text: str | None = None,
+    caption: str | None = None,
+    chat_type: str = "supergroup",
+    chat_id: int = -100555666,
+    user_id: int = 1001,
+    username: str = "student1",
+    first_name: str = "Student",
+    message_id: int = 42,
+    entities: list | None = None,
+    caption_entities: list | None = None,
+    photo: list | None = None,
+    document=None,
+    sticker=None,
+    reply_markup=None,
+    sender_chat=None,
+    has_media_spoiler: bool = False,
+    poll=None,
+):
+    m = MagicMock(spec=telebot.types.Message)
+    m.message_id = message_id
+    m.chat = _make_chat(chat_id, chat_type, "School Group" if chat_type != "private" else "")
+    m.from_user = _make_user(user_id, first_name, "", username) if user_id is not None else None
+    m.sender_chat = sender_chat
+    m.text = text
+    m.caption = caption
+    m.entities = entities or []
+    m.caption_entities = caption_entities or []
+    m.photo = photo
+    m.video = None
+    m.animation = None
+    m.video_note = None
+    m.sticker = sticker
+    m.document = document
+    m.reply_markup = reply_markup
+    m.link_preview_options = None
+    m.quote = None
+    m.poll = poll
+    m.reply_to_message = None
+    m.has_media_spoiler = has_media_spoiler
+    if photo:
+        m.content_type = "photo"
+    elif document:
+        m.content_type = "document"
+    elif sticker:
+        m.content_type = "sticker"
+    elif poll:
+        m.content_type = "poll"
+    else:
+        m.content_type = "text"
+    return m
+
+
+def _make_entity(etype: str, offset: int = 0, length: int = 0, url: str | None = None):
+    e = MagicMock()
+    e.type = etype
+    e.offset = offset
+    e.length = length
+    e.url = url
+    return e
+
+
+def _make_skin_image_bytes(skin: bool = True) -> bytes:
+    """Create a synthetic image: skin-exposure image OR white document receipt image."""
+    im = Image.new("RGB", (200, 200), (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    if skin:
+        # Fill canvas with varied human skin-tone shading (YCbCr skin range + texture variance)
+        for y in range(200):
+            for x in range(200):
+                delta = ((x * 7 + y * 5) % 30) - 15
+                im.putpixel((x, y), (min(255, 215 + delta), max(0, 155 + delta), max(0, 125 + delta)))
+    else:
+        # White receipt with dark text bars
+        for y in range(20, 180, 25):
+            d.rectangle([20, y, 180, y + 6], fill=(30, 30, 30))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+# ─── 1. Certificate Generation Tests ──────────────────────────────────────────
+
+class TestCertificateGeneration(unittest.TestCase):
+
+    def test_certificate_pdf_valid_and_compact(self):
+        pdf = cert.generate_certificate_pdf("Ma Hnin Wai", "50000", "2026-08-12 01:19:00 PM MMT")
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertGreater(len(pdf), 100_000)
+        self.assertLess(len(pdf), 5_000_000)
+
+    def test_certificate_pixel_placement_no_overlap(self):
+        """
+        Verify rendered text lands in the intended zones of 25.png:
+        - Amount '50,000' must NOT touch 'THIS CERTIFICATE IS PRESENTED TO :' (y=1694..1766)
+        - Amount '50,000' MUST appear inside the blank gap x=[1965..2486], y=[2560..2675]
+        - Amount must NOT overlap 'MMK' at x=[2492..2760]
+        """
+        template = Image.open(cert._TEMPLATE).convert("RGB")
+        rendered = cert.render_certificate_image("Ma Hnin Wai", "50000", "2026-08-12")
+        self.assertEqual(rendered.size, (6250, 4419))
+
+        tp = template.load()
+        rp = rendered.load()
+
+        # Check 1: Nothing changed in y=[1680..1770] (THIS CERTIFICATE IS PRESENTED TO :)
+        for y in range(1685, 1770, 5):
+            for x in range(2000, 4200, 10):
+                self.assertEqual(tp[x, y], rp[x, y], f"Unexpected drawing over header text at ({x},{y})")
+
+        # Check 2: Name drawn inside white name zone y=[1900..2450]
+        name_diff = 0
+        for y in range(1950, 2400, 8):
+            for x in range(1800, 4400, 8):
+                if tp[x, y] != rp[x, y]:
+                    name_diff += 1
+        self.assertGreater(name_diff, 200, "Recipient name was not rendered in white name zone")
+
+        # Check 3: Amount drawn inside gap x=[1965..2486], y=[2565..2675]
+        amt_diff = 0
+        for y in range(2565, 2675, 2):
+            for x in range(1965, 2486, 2):
+                if tp[x, y] != rp[x, y]:
+                    amt_diff += 1
+        self.assertGreater(amt_diff, 150, "Amount was not rendered inside body gap")
+
+        # Check 4: Nothing overwritten onto 'MMK' (x=[2495..2760], y=[2565..2675])
+        for y in range(2565, 2675, 3):
+            for x in range(2495, 2760, 3):
+                self.assertEqual(tp[x, y], rp[x, y], f"Amount overlapped MMK at ({x},{y})")
+
+        # Check 5: Date drawn at bottom y=[3900..4050]
+        date_diff = 0
+        for y in range(3900, 4050, 4):
+            for x in range(2200, 4100, 4):
+                if tp[x, y] != rp[x, y]:
+                    date_diff += 1
+        self.assertGreater(date_diff, 100, "Date was not rendered at bottom center")
+
+    def test_certificate_large_amount_long_name_and_emoji_fallback(self):
+        # Huge amount auto-shrinks and stays inside gap
+        rendered = cert.render_certificate_image(
+            "U Kyaw Swar Min Htet Naing Oo", "10000000", "2026-08-01"
+        )
+        self.assertEqual(rendered.size, (6250, 4419))
+
+        # Emoji-only name safely falls back to Student ID instead of empty/tofu
+        font_path, safe_text = cert._select_name_font_and_text("🌸🎓✨", fallback_name="G9A001")
+        self.assertEqual(safe_text, "G9A001")
+
+        # Mixed emoji + Latin keeps Latin cleanly
+        _, mixed_text = cert._select_name_font_and_text("🌸 Ma Hnin Wai 🎓", fallback_name="G9A001")
+        self.assertEqual(mixed_text, "Ma Hnin Wai")
+
+    def test_certificate_date_formats(self):
+        self.assertEqual(cert._format_date("2026-08-01 01:00:00 PM MMT"), "1st  August, 2026")
+        self.assertEqual(cert._format_date("2026-08-02"), "2nd  August, 2026")
+        self.assertEqual(cert._format_date("2026-08-03"), "3rd  August, 2026")
+        self.assertEqual(cert._format_date("2026-08-11"), "11th  August, 2026")
+        self.assertEqual(cert._format_date("21/08/2026"), "21st  August, 2026")
+
+
+# ─── 2. OCR / Receipt Parsing Tests ───────────────────────────────────────────
+
+class TestVisionParsing(unittest.TestCase):
+
+    def test_wavepay_dual_account_selects_receiver(self):
+        raw = """
+        WavePay
+        Transaction Successful
+        From: 09111222333
+        To: 09941197735
+        Amount 50,000.00 Ks
+        Fee 0.00 Ks
+        Transaction ID: 998877665544
+        30 July 2026 12:19 PM
+        """
+        res = vision.parse_payment_text(raw)
+        self.assertEqual(res["payment_type"], "WavePay")
+        self.assertEqual(res["status"], "Success")
+        self.assertEqual(res["amount"], "50000")
+        self.assertEqual(res["to_account"], "09941197735")
+        self.assertEqual(res["from_account"], "09111222333")
+        self.assertEqual(res["transaction_id"], "998877665544")
+        self.assertIn("2026-07-30", res["date_time"])
+
+    def test_nugpay_id_and_tx_exclusion_of_phone(self):
+        raw = """
+        NUGPay
+        Transfer Complete
+        Receiver: sayarkhant*nugpay.app
+        Phone: 09981059064
+        Amount: 25,000 MMK
+        Ref No: NUGTX2026081201
+        12/08/2026 14:30
+        """
+        res = vision.parse_payment_text(raw)
+        self.assertEqual(res["payment_type"], "NUGPay")
+        self.assertEqual(res["status"], "Success")
+        self.assertEqual(res["amount"], "25000")
+        self.assertEqual(res["to_account"], "sayarkhant*nugpay.app")
+        self.assertEqual(res["transaction_id"], "NUGTX2026081201")
+
+    def test_failed_status_detection(self):
+        raw = "KBZPay\nTransaction Failed\nAmount: 10,000 Ks"
+        res = vision.parse_payment_text(raw)
+        self.assertEqual(res["payment_type"], "KBZPay")
+        self.assertEqual(res["status"], "Failed")
+
+
+# ─── 3. Google Sheets Schema & Stats Tests ────────────────────────────────────
+
+class TestSheetsIntegration(unittest.TestCase):
+
+    def setUp(self):
+        sheets.clear_caches()
+        self.fake_ss = FakeSpreadsheet({
+            "Donations": [
+                sheets._DONATIONS_HEADERS[:13],  # Simulate existing 13-col live sheet!
+                [
+                    "2026-08-12 01:00:00 PM MMT", "G9A001", "Grade 9", "KBZ",
+                    "50000", "50000", "2026-08-12 12:55:00 PM MMT",
+                    "09111111111", "09981059064", "TX111222333",
+                    "https://drive.google.com/file/d/abc/view", "hninwai", "1001",
+                ],
+            ],
+            "Payment Accounts": [
+                sheets._ACCOUNTS_HEADERS,
+                ["Grade 9", "Daw Aye Aye", "09981059064", "Ko Khant", "09941197735", "Sayar Khant", "sayarkhant*nugpay.app", "TRUE"],
+            ],
+            "Settings": [
+                ["Key", "Value"],
+                ["welcome_message", "Welcome Test"],
+            ],
+            "Users": [
+                ["User ID", "Username", "First Seen"],
+            ],
+        })
+        self.patcher = patch("lib.sheets._get_spreadsheet", return_value=self.fake_ss)
+        self.patcher.start()
+
+    def tearDown(self):
+        self.patcher.stop()
+        sheets.clear_caches()
+
+    def test_append_donation_upgrades_header_and_aligns_columns(self):
+        ok = sheets.append_donation(
+            student_id="G9A002", class_name="Grade 9", method="Wave",
+            entered_amount="30000", ss_amount="30000",
+            date_time="2026-08-12 02:00:00 PM MMT",
+            from_account="09222222222", to_account="09941197735",
+            transaction_id="TX999888777", screenshot_link="https://drive/xyz",
+            submitted_by="mgmg", user_id=2002,
+        )
+        self.assertTrue(ok)
+        ws = self.fake_ss.worksheet("Donations")
+        self.assertEqual(len(ws.rows[0]), 14)
+        self.assertEqual(ws.rows[0][13], "Amount Match")
+        self.assertEqual(ws.rows[2][9], "TX999888777")
+        self.assertEqual(ws.rows[2][12], "2002")
+
+        # Duplicate check: same tx + same student -> True; same tx + different student -> False
+        self.assertTrue(sheets.is_duplicate_transaction("TX111222333", "G9A001"))
+        self.assertFalse(sheets.is_duplicate_transaction("TX111222333", "G9A999"))
+        self.assertTrue(sheets.is_duplicate_transaction("TX999888777", "G9A002"))
+
+        # Certificate lookup works on BOTH 13-col legacy row (1001) and 14-col row (2002)
+        d1 = sheets.get_latest_donation_by_user(1001)
+        self.assertIsNotNone(d1)
+        self.assertEqual(d1["Student ID"], "G9A001")
+        d2 = sheets.get_latest_donation_by_user(2002)
+        self.assertIsNotNone(d2)
+        self.assertEqual(d2["Student ID"], "G9A002")
+
+    def test_stats_separate_kbz_wave_nug(self):
+        sheets.append_donation(
+            student_id="G9A002", class_name="Grade 9", method="Wave",
+            entered_amount="30000", ss_amount="30000",
+            date_time="", from_account="", to_account="",
+            transaction_id="TX2", screenshot_link="", submitted_by="u2", user_id=2002,
+        )
+        monthly = sheets.get_monthly_stats(2026, 8)
+        self.assertEqual(monthly["by_method"]["KBZ"], 50000)
+        # Note: row 2 was appended with today's MMT timestamp, so August row 1 has KBZ 50,000
+        daily_aug12 = sheets.get_daily_stats("2026-08-12")
+        self.assertEqual(daily_aug12["total_count"], 1)
+        self.assertEqual(daily_aug12["by_method"]["KBZ"], 50000)
+        self.assertEqual(daily_aug12["by_method"]["Wave"], 0)
+
+    def test_custom_banned_words_and_mod_settings(self):
+        ok, words = sheets.add_custom_banned_word("BadCustomPhrase")
+        self.assertTrue(ok)
+        self.assertIn("badcustomphrase", words)
+        ok_rm, words_after = sheets.remove_custom_banned_word("badcustomphrase")
+        self.assertTrue(ok_rm)
+        self.assertEqual(words_after, [])
+
+        sheets.update_chat_mod_settings("GLOBAL", media_lock=True)
+        cfg = sheets.get_chat_mod_settings(-100999)
+        self.assertTrue(cfg["media_lock"])
+        sheets.update_chat_mod_settings(-100999, media_lock=False)
+        self.assertFalse(sheets.get_chat_mod_settings(-100999)["media_lock"])
+
+
+# ─── 4. K-12 Bilingual Moderation & Link Protection Tests ─────────────────────
+
+class TestK12Moderation(unittest.TestCase):
+
+    def setUp(self):
+        state._strikes.clear()
+        moderation._warn_cooldowns.clear()
+        security.clear_security_caches()
+        sheets.clear_caches()
+
+        self.fake_ss = FakeSpreadsheet({
+            "Settings": [["Key", "Value"]],
+        })
+        self.ss_patcher = patch("lib.sheets._get_spreadsheet", return_value=self.fake_ss)
+        self.ss_patcher.start()
+
+        self.bot = MagicMock(spec=telebot.TeleBot)
+        me = MagicMock()
+        me.id = 888888
+        self.bot.get_me.return_value = me
+
+    def tearDown(self):
+        self.ss_patcher.stop()
+        sheets.clear_caches()
+
+    def _member_status(self, status: str):
+        m = MagicMock()
+        m.status = status
+        return m
+
+    def test_links_blocked_for_non_admins_all_vectors(self):
+        self.bot.get_chat_member.return_value = self._member_status("member")
+
+        link_messages = [
+            _make_message(text="Check this https://example.com/promo"),
+            _make_message(text="Join t.me/secretgroup now"),
+            _make_message(text="Visit www.badsite.xyz"),
+            _make_message(text="Click example.com/login"),
+            _make_message(text="Go to badsite [dot] com"),
+            _make_message(text="Click here", entities=[_make_entity("text_link", 0, 10, "https://phish.org")]),
+            _make_message(text="h t t p s : / / evil.org/123"),
+            _make_message(caption="Look at this photo", photo=[MagicMock(file_id="p1", file_size=500)],
+                          caption_entities=[_make_entity("url", 0, 0)], text=None),
+            _make_message(caption="bit.ly/3xyz", photo=[MagicMock(file_id="p1", file_size=500)], text=None),
+        ]
+
+        # Also inline keyboard URL button
+        btn = MagicMock()
+        btn.url = "https://spam.com"
+        btn.login_url = None
+        btn.web_app = None
+        rm = MagicMock()
+        rm.inline_keyboard = [[btn]]
+        link_messages.append(_make_message(text="Free prize", reply_markup=rm))
+
+        for idx, msg in enumerate(link_messages):
+            res = moderation.evaluate_message(self.bot, msg)
+            self.assertTrue(res["violating"], f"Link vector #{idx} was not blocked!")
+            self.assertEqual(res["category"], "link", f"Link vector #{idx} wrong category: {res}")
+
+    def test_links_allowed_for_admins_and_channels_but_not_spoofed_channels(self):
+        # Group admin allowed to send links
+        self.bot.get_chat_member.return_value = self._member_status("administrator")
+        admin_msg = _make_message(text="Homework link: https://classroom.google.com", user_id=5001)
+        res = moderation.evaluate_message(self.bot, admin_msg)
+        self.assertFalse(res["violating"])
+
+        # Anonymous admin (sender_chat.id == chat.id) allowed
+        anon_chat = _make_chat(-100555666, "supergroup")
+        anon_msg = _make_message(text="https://school.edu.mm", chat_id=-100555666, user_id=1087968824, sender_chat=anon_chat)
+        self.assertFalse(moderation.evaluate_message(self.bot, anon_msg)["violating"])
+
+        # Channel post allowed to contain links
+        chan_msg = _make_message(text="Official notice: https://school.edu.mm", chat_type="channel", chat_id=-100777888)
+        self.assertFalse(moderation.evaluate_message(self.bot, chan_msg)["violating"])
+
+        # Spoofed external channel posting via Channel_Bot (sender_chat.id != chat.id) MUST be blocked!
+        ext_sender = _make_chat(-100999888, "channel", "Spam Channel")
+        spoof_msg = _make_message(text="Join https://t.me/spamchan", chat_id=-100555666, user_id=136817688, sender_chat=ext_sender)
+        res_spoof = moderation.evaluate_message(self.bot, spoof_msg)
+        self.assertTrue(res_spoof["violating"])
+        self.assertEqual(res_spoof["category"], "link")
+
+    def test_bilingual_harassment_and_nsfw_text_detection(self):
+        # English profanity, threats, leetspeak, wildcard, spaced, Cyrillic homoglyphs
+        en_bad = [
+            "you are a fucking idiot",
+            "send nudes right now",
+            "go kill yourself loser",
+            "check out p0rn and s3x",
+            "f**k you b**ch",
+            "f u c k off",
+            "watch рorn here",  # Cyrillic 'р'
+            "you b!tch",
+        ]
+        for s in en_bad:
+            hit, cat, _ = moderation.detect_violating_text(s, use_cloud_ai=False)
+            self.assertTrue(hit, f"Failed to flag English violation: {s!r}")
+
+        # Burmese Unicode NSFW & harassment
+        mm_bad = [
+            "မင်းက စောက်ရူးပဲ",
+            "လီးပဲကွာ",
+            "ဖာသည်မ",
+            "ကိုယ်တုံးလုံးပုံ ပို့ပေး",
+            "အပြာကား ကြည့်မယ်",
+            "မင်းသေလိုက်တော့",
+            "ခွေးမသား",
+        ]
+        for s in mm_bad:
+            hit, cat, _ = moderation.detect_violating_text(s, use_cloud_ai=False)
+            self.assertTrue(hit, f"Failed to flag Burmese violation: {s!r}")
+
+        # Zawgyi-encoded Burmese slurs (pre-base \u1031 + \u1039 killer + \u103b ya-yit)
+        zg_bad = [
+            "\u1031\u1005\u102c\u1000\u1039\u1015\u1010\u1039",  # ေစာက္ပတ္ -> စောက်ပတ်
+            "\u1021\u103b\u1015\u102c\u1000\u102c\u1038",      # အျပာကား -> အပြာကား
+            "\u1031\u1001\u103c\u1038\u101e\u102c\u1038",      # ေခြးသား -> ခွေးသား
+        ]
+        for s in zg_bad:
+            hit, cat, _ = moderation.detect_violating_text(s, use_cloud_ai=False)
+            self.assertTrue(hit, f"Failed to flag Zawgyi violation: {s!r}")
+
+        # Romanized Burmese (Burglish)
+        burglish_bad = [
+            "ma aye loe",
+            "sauk pat kaung",
+            "khway ma thar",
+            "a pyar kar",
+        ]
+        for s in burglish_bad:
+            hit, cat, _ = moderation.detect_violating_text(s, use_cloud_ai=False)
+            self.assertTrue(hit, f"Failed to flag Burglish violation: {s!r}")
+
+    def test_no_false_positives_on_clean_k12_school_messages(self):
+        clean_texts = [
+            "Good morning teacher! I finished the class assignment and assessment.",
+            "Please pass the document to Mr. Lee before 5.000 pm.",
+            "Water is 1.5 liters, check v2.1 notes.",
+            "The therapist helped with study stress.",
+            "မင်္ဂလာပါ ဆရာမ၊ ကျောင်းသားများ စာမေးပွဲ ဖြေဆိုပါ။",
+            "နွားနို့သောက်ပါ ကျန်းမာရေးအတွက် ကောင်းပါတယ်။",
+            "လိင်ခွဲခြားမှုမရှိဘဲ ပညာသင်ကြားခွင့် ရှိပါသည်။",
+            "ချောက်ကမ်းပါး ရေစောက်နက်ပါသည်။",
+            "50,000 Ks donated for Grade 9",
+        ]
+        for s in clean_texts:
+            has_link, link_det = moderation.detect_links_in_text(s)
+            self.assertFalse(has_link, f"False-positive link on clean text {s!r}: {link_det}")
+            hit, cat, reason = moderation.detect_violating_text(s, use_cloud_ai=False)
+            self.assertFalse(hit, f"False-positive text violation on {s!r}: {cat} {reason}")
+
+    def test_nude_proof_media_detection_and_document_guard(self):
+        # Skin exposure image flagged
+        skin_bytes = _make_skin_image_bytes(skin=True)
+        res_skin = moderation.analyze_image_nudity_heuristic(skin_bytes)
+        self.assertTrue(res_skin["is_nsfw_suspect"], f"Expected skin suspect, got {res_skin}")
+
+        # White receipt / homework document NOT flagged
+        doc_bytes = _make_skin_image_bytes(skin=False)
+        res_doc = moderation.analyze_image_nudity_heuristic(doc_bytes)
+        self.assertFalse(res_doc["is_nsfw_suspect"], f"Receipt false-positived: {res_doc}")
+        self.assertTrue(res_doc["is_document_like"])
+
+        # Unsafe document filename & sticker pack blocked
+        self.bot.get_chat_member.return_value = self._member_status("member")
+        bad_doc = MagicMock()
+        bad_doc.file_name = "secret_nude_photo.jpg"
+        bad_doc.mime_type = "image/jpeg"
+        bad_doc.file_size = 1000
+        bad_doc.thumbnail = None
+        msg_doc = _make_message(document=bad_doc)
+        res = moderation.evaluate_message(self.bot, msg_doc)
+        self.assertTrue(res["violating"])
+        self.assertEqual(res["category"], "nsfw_media")
+
+        bad_sticker = MagicMock()
+        bad_sticker.set_name = "hentai_18_pack"
+        bad_sticker.file_id = "st1"
+        bad_sticker.is_animated = False
+        bad_sticker.is_video = False
+        msg_st = _make_message(sticker=bad_sticker)
+        res_st = moderation.evaluate_message(self.bot, msg_st)
+        self.assertTrue(res_st["violating"])
+        self.assertEqual(res_st["category"], "nsfw_media")
+
+        # Spoilered media from non-admin blocked
+        spoiler_msg = _make_message(photo=[MagicMock(file_id="p1", file_size=500)], has_media_spoiler=True)
+        res_sp = moderation.evaluate_message(self.bot, spoiler_msg)
+        self.assertTrue(res_sp["violating"])
+        self.assertEqual(res_sp["category"], "nsfw_media")
+
+    def test_enforcement_deletes_strikes_and_auto_mutes(self):
+        self.bot.get_chat_member.return_value = self._member_status("member")
+        for i in range(1, 4):
+            msg = _make_message(text="visit https://spam.com", user_id=3003, message_id=100 + i)
+            ev = moderation.evaluate_message(self.bot, msg)
+            self.assertTrue(ev["violating"])
+            moderation.enforce_moderation(self.bot, msg, ev)
+
+        self.assertEqual(self.bot.delete_message.call_count, 3)
+        # 3rd strike triggers restrict_chat_member mute
+        self.assertEqual(self.bot.restrict_chat_member.call_count, 1)
+        logs = sheets.get_recent_mod_logs(10)
+        self.assertEqual(len(logs), 3)
+
+
+# ─── 5. End-to-End Bot Flows & Webhook Tests ──────────────────────────────────
+
+class TestEndToEndBotFlows(unittest.TestCase):
+
+    def setUp(self):
+        state._states.clear()
+        state._rate_limits.clear()
+        state._strikes.clear()
+        moderation._warn_cooldowns.clear()
+        security.clear_security_caches()
+        sheets.clear_caches()
+
+        self.fake_ss = FakeSpreadsheet({
+            "Donations": [sheets._DONATIONS_HEADERS],
+            "Payment Accounts": [
+                sheets._ACCOUNTS_HEADERS,
+                ["Grade 9", "Daw Aye Aye", "09981059064", "Ko Khant", "09941197735", "Sayar Khant", "sayarkhant*nugpay.app", "TRUE"],
+            ],
+            "Settings": [
+                ["Key", "Value"],
+                ["welcome_message", "Welcome to School Bot"],
+                ["thank_you_message", "Thanks {student_id} {class_name} {method} {amount} {account_name} {transaction_id} {date_time}"],
+            ],
+            "Users": [["User ID", "Username", "First Seen"]],
+        })
+        self.ss_patcher = patch("lib.sheets._get_spreadsheet", return_value=self.fake_ss)
+        self.ss_patcher.start()
+
+        self.orig_send = app.bot.send_message
+        self.orig_doc = app.bot.send_document
+        self.orig_del = app.bot.delete_message
+        self.orig_ans = app.bot.answer_callback_query
+        self.orig_gcm = app.bot.get_chat_member
+        self.orig_me = app.bot.get_me
+        self.orig_gf = app.bot.get_file
+        self.orig_dl = app.bot.download_file
+        self.orig_edit = app.bot.edit_message_text
+
+        app.bot.send_message = MagicMock(return_value=MagicMock(message_id=777))
+        app.bot.send_document = MagicMock()
+        app.bot.delete_message = MagicMock()
+        app.bot.answer_callback_query = MagicMock()
+        app.bot.edit_message_text = MagicMock()
+        app.bot.get_me = MagicMock(return_value=MagicMock(id=888888))
+        member_ok = MagicMock()
+        member_ok.status = "member"
+        app.bot.get_chat_member = MagicMock(return_value=member_ok)
+        app.bot.get_file = MagicMock(return_value=MagicMock(file_path="photos/receipt.jpg"))
+        app.bot.download_file = MagicMock(return_value=b"fake-jpg-bytes")
+
+    def tearDown(self):
+        app.bot.send_message = self.orig_send
+        app.bot.send_document = self.orig_doc
+        app.bot.delete_message = self.orig_del
+        app.bot.answer_callback_query = self.orig_ans
+        app.bot.get_chat_member = self.orig_gcm
+        app.bot.get_me = self.orig_me
+        app.bot.get_file = self.orig_gf
+        app.bot.download_file = self.orig_dl
+        app.bot.edit_message_text = self.orig_edit
+        self.ss_patcher.stop()
+        sheets.clear_caches()
+
+    def test_group_chatter_silent_and_violation_deleted(self):
+        # Clean group message must NOT elicit DM /start prompt!
+        clean_grp = _make_message(text="မင်္ဂလာပါ ဆရာ", chat_type="supergroup", chat_id=-100555666, user_id=4001)
+        app.handle_group_message(clean_grp)
+        app.bot.send_message.assert_not_called()
+        app.bot.delete_message.assert_not_called()
+
+        # Violating link in group MUST be deleted
+        bad_grp = _make_message(text="https://spam.link", chat_type="supergroup", chat_id=-100555666, user_id=4001, message_id=55)
+        app.handle_group_message(bad_grp)
+        app.bot.delete_message.assert_called_once_with(-100555666, 55)
+
+    def test_full_donation_flow_and_certificate_generation(self):
+        uid = 5005
+        # 1. /start
+        start_msg = _make_message(text="/start", chat_type="private", chat_id=uid, user_id=uid, first_name="Ma Hnin", username="mahnin")
+        app.cmd_start(start_msg)
+        self.assertIn("Welcome to School Bot", app.bot.send_message.call_args[0][1])
+
+        # 2. Tap begin
+        call_begin = MagicMock()
+        call_begin.id = "cb1"
+        call_begin.from_user = _make_user(uid, "Ma Hnin", "Wai", "mahnin")
+        call_begin.message = MagicMock(chat=MagicMock(id=uid, type="private"), message_id=10)
+        call_begin.data = "begin"
+        app.handle_callback(call_begin)
+        self.assertEqual(state.get_step(uid), "waiting_student_id")
+
+        # 3. Student ID
+        app.handle_text(_make_message(text="g9a-001", chat_type="private", chat_id=uid, user_id=uid))
+        self.assertEqual(state.get_step(uid), "waiting_class")
+
+        # 4. Select Class & Method (KBZ)
+        call_cls = MagicMock(id="cb2", from_user=call_begin.from_user, message=call_begin.message, data="class:Grade 9")
+        app.handle_callback(call_cls)
+        call_met = MagicMock(id="cb3", from_user=call_begin.from_user, message=call_begin.message, data="method:KBZ")
+        app.handle_callback(call_met)
+        self.assertEqual(state.get_step(uid), "waiting_amount")
+
+        # 5. Amount
+        app.handle_text(_make_message(text="50,000", chat_type="private", chat_id=uid, user_id=uid))
+        self.assertEqual(state.get_step(uid), "waiting_screenshot")
+
+        # 6. Screenshot photo
+        photo_msg = _make_message(
+            chat_type="private", chat_id=uid, user_id=uid,
+            first_name="Ma Hnin", username="mahnin",
+            photo=[MagicMock(file_id="receipt_1", file_size=12345)],
+        )
+        with patch("api.index.extract_payment_info", return_value={
+            "payment_type": "KBZPay",
+            "status": "Success",
+            "amount": "50000",
+            "from_account": "09111111111",
+            "to_account": "09981059064",
+            "found_accounts": ["09111111111", "09981059064"],
+            "transaction_id": "KBZ2026081201",
+            "date_time": "2026-08-12 01:19:00 PM MMT",
+            "raw_text": "KBZPay Success",
+        }), patch("api.index.upload_screenshot", return_value="https://drive.google.com/file/d/test/view"):
+            app.handle_photo(photo_msg)
+
+        # Verify thank-you used KBZPay label (fixing old bug where KBZ showed NUGPay!) and sent certificate keyboard
+        last_call = app.bot.send_message.call_args
+        self.assertIn("KBZPay", last_call[0][1])
+        self.assertIsNotNone(last_call[1].get("reply_markup"))
+
+        # 7. Request certificate via /certificate
+        app.cmd_certificate(_make_message(text="/certificate Ma Hnin Wai", chat_type="private", chat_id=uid, user_id=uid))
+        app.bot.send_document.assert_called_once()
+        sent_doc = app.bot.send_document.call_args[0][1]
+        self.assertTrue(sent_doc.read().startswith(b"%PDF"))
+
+    def test_admin_mod_settings_and_webhook_dispatch(self):
+        admin_uid = 999001
+        # Admin can toggle GLOBAL setting via callback
+        call_tog = MagicMock()
+        call_tog.id = "cb_mod"
+        call_tog.from_user = _make_user(admin_uid, "Admin", "", "admin")
+        call_tog.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=99)
+        call_tog.data = "mod_toggle:GLOBAL:media_lock"
+        app.handle_callback(call_tog)
+        self.assertTrue(sheets.get_chat_mod_settings("GLOBAL")["media_lock"])
+        app.bot.edit_message_text.assert_called_once()
+
+        # Non-admin cannot access /mod_status
+        non_admin_msg = _make_message(text="/mod_status", chat_type="private", chat_id=1001, user_id=1001)
+        app.cmd_mod_status(non_admin_msg)
+        self.assertIn(MSG.NOT_ADMIN, app.bot.send_message.call_args[0][1])
+
+        # Webhook update JSON deserialization works for edited_message & channel_post
+        update_json = {
+            "update_id": 10001,
+            "edited_message": {
+                "message_id": 88,
+                "date": 1700000000,
+                "edit_date": 1700000010,
+                "chat": {"id": -100555666, "type": "supergroup", "title": "School Group"},
+                "from": {"id": 4444, "is_bot": False, "first_name": "Test"},
+                "text": "edited spam https://evil.com",
+            },
+        }
+        upd = telebot.types.Update.de_json(update_json)
+        app.bot.process_new_updates([upd])
+        app.bot.delete_message.assert_called_with(-100555666, 88)
+
+    def test_certificate_callbacks_and_no_donation_guard(self):
+        uid_no_don = 7771
+        app.cmd_certificate(_make_message(text="/certificate", chat_type="private", chat_id=uid_no_don, user_id=uid_no_don))
+        self.assertIn(MSG.NO_CERTIFICATE, app.bot.send_message.call_args[0][1])
+
+        # Custom certificate name flow for existing donor (seed row)
+        uid_donor = 7772
+        self.fake_ss.worksheet("Donations").append_row([
+            "2026-08-12 01:00:00 PM MMT", "G10B005", "Grade 10", "Wave",
+            "25000", "25000", "2026-08-12 12:55:00 PM MMT",
+            "09111111111", "09941197735", "TX_CERT_1",
+            "https://drive/1", "donor", str(uid_donor), "match",
+        ])
+        call_custom = MagicMock()
+        call_custom.id = "cb_cc"
+        call_custom.from_user = _make_user(uid_donor, "Donor", "", "donor")
+        call_custom.message = MagicMock(chat=MagicMock(id=uid_donor, type="private"), message_id=12)
+        call_custom.data = "get_cert_custom"
+        app.handle_callback(call_custom)
+        self.assertEqual(state.get_step(uid_donor), "waiting_cert_name")
+
+        app.handle_text(_make_message(text="Daw Mya Mya", chat_type="private", chat_id=uid_donor, user_id=uid_donor))
+        self.assertEqual(state.get_step(uid_donor), "idle")
+        app.bot.send_document.assert_called_once()
+        self.assertTrue(app.bot.send_document.call_args[0][1].read().startswith(b"%PDF"))
+
+    def test_group_admin_banword_and_media_lock(self):
+        admin_uid = 999001
+        # Admin runs /banword in group
+        ban_cmd = _make_message(text="/banword badphrase", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=201)
+        app.handle_group_message(ban_cmd)
+        self.assertIn("badphrase", app.bot.send_message.call_args[0][1])
+
+        # Non-admin uses that newly banned phrase -> deleted!
+        stud_msg = _make_message(text="hello badphrase here", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=202)
+        app.handle_group_message(stud_msg)
+        app.bot.delete_message.assert_called_with(-100555666, 202)
+
+        # Admin unbans it
+        unban_cmd = _make_message(text="/unbanword badphrase", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=203)
+        app.handle_group_message(unban_cmd)
+        self.assertEqual(sheets.get_custom_banned_words(), [])
+
+        # Enable media_lock -> non-admin photo blocked even if clean receipt
+        sheets.update_chat_mod_settings(-100555666, media_lock=True)
+        photo_msg = _make_message(
+            chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=204,
+            photo=[MagicMock(file_id="p_ok", file_size=500)],
+        )
+        app.handle_group_message(photo_msg)
+        app.bot.delete_message.assert_called_with(-100555666, 204)
+
+    def test_http_webhook_secret_validation(self):
+        class FakeHandler(app.handler):
+            def __init__(self, headers, body_bytes):
+                self.headers = headers
+                self.rfile = io.BytesIO(body_bytes)
+                self.wfile = io.BytesIO()
+                self.status_code = None
+
+            def send_response(self, code, message=None):
+                self.status_code = code
+
+            def send_header(self, keyword, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+        payload = json.dumps({
+            "update_id": 20001,
+            "message": {
+                "message_id": 91,
+                "date": 1700000000,
+                "chat": {"id": -100555666, "type": "supergroup", "title": "School Group"},
+                "from": {"id": 4445, "is_bot": False, "first_name": "Student"},
+                "text": "https://bad-link.com",
+            },
+        }).encode("utf-8")
+
+        # Wrong secret -> 403
+        bad_h = FakeHandler({"X-Telegram-Bot-Api-Secret-Token": "wrong", "Content-Length": str(len(payload))}, payload)
+        bad_h.do_POST()
+        self.assertEqual(bad_h.status_code, 403)
+        app.bot.delete_message.assert_not_called()
+
+        # Valid secret -> 200 + link deleted
+        ok_h = FakeHandler({"X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret", "Content-Length": str(len(payload))}, payload)
+        ok_h.do_POST()
+        self.assertEqual(ok_h.status_code, 200)
+        app.bot.delete_message.assert_called_with(-100555666, 91)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,31 +1,55 @@
 """
-api/index.py — Vercel serverless entry point for the DonatingBot.
+api/index.py — Vercel serverless entry point for the DonatingBot + K-12 School Guard.
 
 Routes:
   POST /api/webhook  — Telegram webhook
   GET  /api/setup    — One-time sheet tab setup
-  GET  /api/debug    — Health check
+  GET  /api/seed     — Seed default accounts/settings
   GET  /             — Health check
 """
+import html
+import io
 import json
 import re
 import time
 import telebot
 from http.server import BaseHTTPRequestHandler
 
-from lib import config, state, sheets, security, broadcast
+from lib import broadcast, cert, config, moderation, security, sheets, state
 from lib import messages as MSG
-from lib.vision import extract_payment_info
 from lib.drive import upload_screenshot
+from lib.vision import extract_payment_info
 
 # ─── Bot instance ─────────────────────────────────────────────────────────────
 bot = telebot.TeleBot(config.BOT_TOKEN, threaded=False)
 
+
 # ─── Helpers ──────────────────────────────────────────────────────────────────
+
+def _safe_delete(chat_id: int, message_id: int):
+    try:
+        bot.delete_message(chat_id, message_id)
+    except Exception:
+        pass
+
+
+def _safe_answer_callback(call_id: str, text: str | None = None):
+    try:
+        bot.answer_callback_query(call_id, text=text)
+    except Exception:
+        pass
+
 
 def _normalize_student_id(raw: str) -> str:
     """Strip everything except letters and digits, uppercase."""
     return re.sub(r"[^A-Za-z0-9]", "", raw).upper()
+
+
+def _display_name(user: telebot.types.User | None) -> str:
+    if not user:
+        return "Valued Donor"
+    full = f"{getattr(user, 'first_name', '') or ''} {getattr(user, 'last_name', '') or ''}".strip()
+    return full or getattr(user, "username", None) or str(user.id)
 
 
 def _make_class_keyboard(classes: list[str]) -> telebot.types.InlineKeyboardMarkup:
@@ -54,12 +78,17 @@ def _make_method_keyboard(methods: list[str]) -> telebot.types.InlineKeyboardMar
 
 def _method_label(method: str) -> str:
     """Return a nice emoji label for any payment method."""
-    m = method.upper()
-    if "WAVE" in m:  return MSG.WAVE_LABEL
-    if "NUG"  in m:  return MSG.NUG_LABEL
-    if "KBZ"  in m:  return "🏦 KBZPay"
-    if "CB"   in m:  return "🏦 CBPay"
-    if "AYA"  in m:  return "🏦 AYAPay"
+    m = (method or "").upper()
+    if "WAVE" in m:
+        return MSG.WAVE_LABEL
+    if "NUG" in m:
+        return MSG.NUG_LABEL
+    if "KBZ" in m:
+        return "🏦 KBZPay"
+    if "CB" in m:
+        return "🏦 CBPay"
+    if "AYA" in m:
+        return "🏦 AYAPay"
     return f"💳 {method}"
 
 
@@ -69,41 +98,489 @@ def _make_start_keyboard() -> telebot.types.InlineKeyboardMarkup:
     return kb
 
 
-def _send_welcome(bot: telebot.TeleBot, chat_id: int, user_id: int, username: str):
+def _make_certificate_keyboard() -> telebot.types.InlineKeyboardMarkup:
+    kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        telebot.types.InlineKeyboardButton(MSG.CERT_BUTTON, callback_data="get_cert"),
+        telebot.types.InlineKeyboardButton(MSG.CERT_CUSTOM_NAME_BUTTON, callback_data="get_cert_custom"),
+    )
+    return kb
+
+
+def _send_welcome(bot_inst: telebot.TeleBot, chat_id: int, user_id: int, username: str):
     """Show welcome message and register user."""
     sheets.register_user(user_id, username)
     welcome = sheets.get_setting("welcome_message", MSG.DEFAULT_WELCOME)
-    bot.send_message(chat_id, welcome, reply_markup=_make_start_keyboard())
+    bot_inst.send_message(chat_id, welcome, reply_markup=_make_start_keyboard())
     state.set_step(user_id, "idle")
 
 
 def _format_stats_message(s: dict, label: str) -> str:
+    by_method = s.get("by_method", {})
     lines = [
         f"📊 <b>{label}</b>",
-        f"─────────────────────",
+        "─────────────────────",
         f"📋 လှူဒါန်း အရေအတွက် - {s['total_count']} ကြိမ်",
         f"💰 စုစုပေါင်း - {s['total_entered_ks']:,} Ks",
-        f"",
-        f"<b>💜 WavePay</b> - {s['by_method'].get('Wave', 0):,} Ks",
-        f"<b>🟡 NUGPay</b>  - {s['by_method'].get('NUG', 0):,} Ks",
+        "",
+        f"<b>🏦 KBZPay</b>  - {by_method.get('KBZ', 0):,} Ks",
+        f"<b>💜 WavePay</b> - {by_method.get('Wave', 0):,} Ks",
+        f"<b>🟡 NUGPay</b>  - {by_method.get('NUG', 0):,} Ks",
     ]
+    for extra_m, extra_amt in sorted(by_method.items()):
+        if extra_m not in ("KBZ", "Wave", "NUG") and extra_amt:
+            lines.append(f"<b>💳 {html.escape(str(extra_m))}</b> - {extra_amt:,} Ks")
+
     if s.get("by_class"):
         lines.append("\n<b>📚 တန်းအလိုက်</b>")
         for cls, amt in sorted(s["by_class"].items()):
-            lines.append(f"  • {cls} - {amt:,} Ks")
+            lines.append(f"  • {html.escape(str(cls))} - {amt:,} Ks")
     return "\n".join(lines)
 
 
-# ─── /start command ───────────────────────────────────────────────────────────
+def _accounts_match(expected: str, extracted: dict) -> bool:
+    """
+    Verify that the expected recipient account matches OCR extracted accounts.
+    Returns True if no expected/found account can be compared, or if a match is found.
+    """
+    if not expected:
+        return True
+    norm_expected = re.sub(r"[^a-z0-9]", "", expected.lower())
+    if not norm_expected:
+        return True
 
-@bot.message_handler(commands=["start"])
+    candidates = []
+    if extracted.get("to_account"):
+        candidates.append(extracted["to_account"])
+    for c in extracted.get("found_accounts", []):
+        if c not in candidates:
+            candidates.append(c)
+
+    if not candidates:
+        return True  # OCR couldn't read any account number -> allow manual review
+
+    for cand in candidates:
+        norm_cand = re.sub(r"[^a-z0-9]", "", str(cand).lower())
+        if not norm_cand:
+            continue
+        if norm_expected in norm_cand or norm_cand in norm_expected:
+            return True
+        # Handle masked phone numbers like 09****7735 -> compare trailing 4 digits
+        if "*" in str(cand) and len(norm_cand) >= 4 and norm_expected.endswith(norm_cand[-4:]):
+            return True
+    return False
+
+
+def _send_certificate_for_user(
+    chat_id: int,
+    user: telebot.types.User,
+    custom_name: str | None = None,
+):
+    """Look up the user's latest donation and send their personalized PDF certificate."""
+    donation = sheets.get_latest_donation_by_user(user.id)
+    if not donation:
+        bot.send_message(chat_id, MSG.NO_CERTIFICATE)
+        return
+
+    wait_msg = bot.send_message(chat_id, MSG.CERTIFICATE_GENERATING)
+    try:
+        student_id = str(donation.get("Student ID", "")).strip()
+        amount = str(
+            donation.get("Entered Amount (Ks)")
+            or donation.get("SS Amount (Ks)")
+            or "0"
+        ).strip()
+        date_str = str(
+            donation.get("Transaction Date & Time")
+            or donation.get("Submitted At")
+            or ""
+        ).strip()
+        name = (custom_name or "").strip() or _display_name(user)
+        fallback = student_id or "Valued Donor"
+
+        pdf_bytes = cert.generate_certificate_pdf(
+            name=name,
+            amount=amount,
+            date_str=date_str,
+            fallback_name=fallback,
+        )
+        _safe_delete(chat_id, wait_msg.message_id)
+
+        if not pdf_bytes:
+            bot.send_message(chat_id, MSG.CERTIFICATE_FAILED)
+            return
+
+        doc_buf = io.BytesIO(pdf_bytes)
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "", student_id) or str(user.id)
+        doc_buf.name = f"Certificate_{safe_id}.pdf"
+        bot.send_document(chat_id, doc_buf, caption=MSG.CERTIFICATE_CAPTION)
+    except Exception as e:
+        print(f"[cert] send certificate failed: {e}")
+        _safe_delete(chat_id, wait_msg.message_id)
+        bot.send_message(chat_id, MSG.CERTIFICATE_FAILED)
+
+
+# ─── Moderation Management Helpers ───────────────────────────────────────────
+
+def _mod_target_label(target_id: str) -> str:
+    if target_id == "GLOBAL":
+        return "🌐 All Chats (GLOBAL Default)"
+    for c in sheets.get_monitored_chats():
+        if str(c.get("Chat ID", "")) == target_id:
+            return f"💬 {c.get('Title', target_id)} ({target_id})"
+    return f"💬 Chat {target_id}"
+
+
+def _build_mod_settings_view(target_id: str, show_back: bool = False) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    cfg = sheets.get_chat_mod_settings(target_id)
+    label = _mod_target_label(target_id)
+
+    def _badge(v: bool) -> str:
+        return "✅ ON" if v else "❌ OFF"
+
+    text = (
+        f"🛡️ <b>K-12 Security Settings</b>\n"
+        f"📌 Target: <b>{html.escape(label)}</b>\n"
+        f"─────────────────────\n"
+        f"🔗 Admin-Only Links: <b>{_badge(cfg['links_admin_only'])}</b>\n"
+        f"🗣️ Harassment Proof (EN+MM): <b>{_badge(cfg['harassment_proof'])}</b>\n"
+        f"🔞 Nude-Proof Media: <b>{_badge(cfg['nude_proof'])}</b>\n"
+        f"🔒 Strict Media Lock: <b>{_badge(cfg['media_lock'])}</b>\n"
+        f"📢 Warn in Group Chat: <b>{_badge(cfg['warn_in_chat'])}</b>\n"
+        f"🔇 Auto-Mute Strikes: <b>{cfg['auto_mute_strikes'] or 'OFF'}</b>"
+    )
+
+    kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        telebot.types.InlineKeyboardButton(
+            f"🔗 Admin-Only Links: {_badge(cfg['links_admin_only'])}",
+            callback_data=f"mod_toggle:{target_id}:links_admin_only",
+        ),
+        telebot.types.InlineKeyboardButton(
+            f"🗣️ Harassment Proof (EN+MM): {_badge(cfg['harassment_proof'])}",
+            callback_data=f"mod_toggle:{target_id}:harassment_proof",
+        ),
+        telebot.types.InlineKeyboardButton(
+            f"🔞 Nude-Proof Media: {_badge(cfg['nude_proof'])}",
+            callback_data=f"mod_toggle:{target_id}:nude_proof",
+        ),
+        telebot.types.InlineKeyboardButton(
+            f"🔒 Strict Media Lock: {_badge(cfg['media_lock'])}",
+            callback_data=f"mod_toggle:{target_id}:media_lock",
+        ),
+        telebot.types.InlineKeyboardButton(
+            f"📢 Warn in Chat: {_badge(cfg['warn_in_chat'])}",
+            callback_data=f"mod_toggle:{target_id}:warn_in_chat",
+        ),
+        telebot.types.InlineKeyboardButton(
+            f"🔇 Auto-Mute Strikes: {cfg['auto_mute_strikes'] or 'OFF'} (Tap to cycle)",
+            callback_data=f"mod_strikes:{target_id}",
+        ),
+    )
+    if show_back:
+        kb.add(telebot.types.InlineKeyboardButton("⬅️ All Chats", callback_data="mod_chats"))
+    return text, kb
+
+
+def _handle_mod_status(chat_id: int):
+    chats = sheets.get_monitored_chats()
+    global_cfg = sheets.get_chat_mod_settings("GLOBAL")
+    lines = [
+        "🛡️ <b>K-12 School Security Status</b>",
+        "─────────────────────",
+        f"🌐 <b>GLOBAL Default</b>: Links={'AdminOnly' if global_cfg['links_admin_only'] else 'Open'} | "
+        f"Harassment={'ON' if global_cfg['harassment_proof'] else 'OFF'} | "
+        f"NudeProof={'ON' if global_cfg['nude_proof'] else 'OFF'} | "
+        f"MediaLock={'ON' if global_cfg['media_lock'] else 'OFF'}",
+        "",
+    ]
+    if not chats:
+        lines.append("📭 No monitored groups/channels recorded yet. Add the bot as Admin to your school groups & channels and any message will register them automatically.")
+    else:
+        lines.append(f"<b>📡 Protected Chats ({len(chats)})</b>")
+        for c in chats:
+            cid_str = str(c.get("Chat ID", "")).strip()
+            title = html.escape(str(c.get("Title", cid_str)))
+            ctype = html.escape(str(c.get("Type", "")))
+            status = str(c.get("Status", "active"))
+            perm_note = ""
+            try:
+                perms = security.get_bot_chat_permissions(bot, int(cid_str))
+                if perms.get("ok"):
+                    if perms["is_admin"] and perms["can_delete_messages"]:
+                        perm_note = "✅ Admin + Can Delete"
+                    elif perms["is_admin"]:
+                        perm_note = "⚠️ Admin (Missing Delete Permission!)"
+                    else:
+                        perm_note = "❌ Not Admin (Cannot Delete Messages!)"
+            except Exception:
+                pass
+            lines.append(f"• <b>{title}</b> [<code>{cid_str}</code>, {ctype}, {status}]\n  {perm_note}")
+
+    lines.append("\n💡 Use /mod_settings to configure rules per chat or globally.")
+    bot.send_message(chat_id, "\n".join(lines), parse_mode="HTML")
+
+
+def _handle_mod_settings(message: telebot.types.Message):
+    chat_id = message.chat.id
+    parts = (message.text or "").split(maxsplit=1)
+
+    if len(parts) > 1:
+        target_id = parts[1].strip()
+        text, kb = _build_mod_settings_view(target_id, show_back=(message.chat.type == "private"))
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if message.chat.type in ("group", "supergroup"):
+        text, kb = _build_mod_settings_view(str(chat_id), show_back=False)
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+        return
+
+    # Private admin DM: show selector for GLOBAL + all monitored chats
+    chats = sheets.get_monitored_chats()
+    kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(telebot.types.InlineKeyboardButton("🌐 GLOBAL Default Policy", callback_data="mod_select:GLOBAL"))
+    for c in chats:
+        cid_str = str(c.get("Chat ID", "")).strip()
+        title = str(c.get("Title", cid_str))[:35]
+        kb.add(telebot.types.InlineKeyboardButton(f"💬 {title} ({cid_str})", callback_data=f"mod_select:{cid_str}"))
+
+    bot.send_message(
+        chat_id,
+        "🛡️ <b>Select a group/channel or GLOBAL policy to manage:</b>",
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
+
+
+def _handle_banword(message: telebot.types.Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        bot.send_message(message.chat.id, "Usage: /banword <word_or_phrase>")
+        return
+    word = parts[1].strip()
+    ok, words = sheets.add_custom_banned_word(word)
+    if ok:
+        bot.send_message(
+            message.chat.id,
+            f"✅ Added banned term: <code>{html.escape(word)}</code>\nTotal custom terms: {len(words)}",
+            parse_mode="HTML",
+        )
+    else:
+        bot.send_message(message.chat.id, "❌ Could not save banned word.")
+
+
+def _handle_unbanword(message: telebot.types.Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        bot.send_message(message.chat.id, "Usage: /unbanword <word_or_phrase>")
+        return
+    word = parts[1].strip()
+    ok, words = sheets.remove_custom_banned_word(word)
+    if ok:
+        bot.send_message(
+            message.chat.id,
+            f"✅ Removed banned term: <code>{html.escape(word)}</code>\nRemaining custom terms: {len(words)}",
+            parse_mode="HTML",
+        )
+    else:
+        bot.send_message(message.chat.id, f"⚠️ Term not found: <code>{html.escape(word)}</code>", parse_mode="HTML")
+
+
+def _handle_banwords_list(chat_id: int):
+    words = sheets.get_custom_banned_words()
+    if not words:
+        bot.send_message(chat_id, "📭 No custom banned words added yet.\n(Built-in EN/MM harassment & NSFW filters are always active.)")
+        return
+    formatted = "\n".join(f"• <code>{html.escape(w)}</code>" for w in words)
+    bot.send_message(chat_id, f"🚫 <b>Custom Banned Words ({len(words)})</b>\n{formatted}", parse_mode="HTML")
+
+
+def _handle_mod_logs(chat_id: int):
+    logs = sheets.get_recent_mod_logs(limit=10)
+    if not logs:
+        bot.send_message(chat_id, "📭 No moderation violations recorded yet.")
+        return
+    lines = ["📜 <b>Recent Moderation Logs</b>", "─────────────────────"]
+    for row in logs:
+        lines.append(
+            f"• <b>{html.escape(str(row.get('Category', '')))}</b> | "
+            f"{html.escape(str(row.get('Chat Title', '')))} | "
+            f"👤 {html.escape(str(row.get('Username', '')))}\n"
+            f"  ⚡ {html.escape(str(row.get('Action', '')))} — {html.escape(str(row.get('Reason', '')))}"
+        )
+    bot.send_message(chat_id, "\n".join(lines), parse_mode="HTML")
+
+
+def _handle_unmute(message: telebot.types.Message):
+    parts = (message.text or "").split()
+    target_uid = None
+    target_chat = message.chat.id
+
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target_uid = message.reply_to_message.from_user.id
+    elif len(parts) >= 2 and parts[1].lstrip("-").isdigit():
+        target_uid = int(parts[1])
+        if len(parts) >= 3 and parts[2].lstrip("-").isdigit():
+            target_chat = int(parts[2])
+
+    if target_uid is None or message.chat.type == "private" and len(parts) < 3:
+        bot.send_message(
+            message.chat.id,
+            "Usage in group: reply to user with /unmute or /unmute <user_id>\nUsage in DM: /unmute <user_id> <chat_id>",
+        )
+        return
+
+    try:
+        perms = telebot.types.ChatPermissions(
+            can_send_messages=True,
+            can_send_audios=True,
+            can_send_documents=True,
+            can_send_photos=True,
+            can_send_videos=True,
+            can_send_video_notes=True,
+            can_send_voice_notes=True,
+            can_send_polls=True,
+            can_send_other_messages=True,
+            can_add_web_page_previews=False,
+        )
+        bot.restrict_chat_member(target_chat, target_uid, permissions=perms)
+        state.reset_strikes(target_chat, target_uid)
+        bot.send_message(message.chat.id, f"✅ Unmuted user <code>{target_uid}</code> in <code>{target_chat}</code>.", parse_mode="HTML")
+    except Exception as e:
+        bot.send_message(message.chat.id, f"❌ Failed to unmute: <code>{html.escape(str(e))}</code>", parse_mode="HTML")
+
+
+def _handle_test_mod(message: telebot.types.Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        bot.send_message(message.chat.id, "Usage: /test_mod <sample text in EN or MM>")
+        return
+    sample = parts[1].strip()
+    has_link, link_detail = moderation.detect_links_in_text(sample)
+    custom_words = sheets.get_custom_banned_words()
+    has_viol, cat, reason = moderation.detect_violating_text(sample, custom_words=custom_words, use_cloud_ai=False)
+
+    bot.send_message(
+        message.chat.id,
+        f"🧪 <b>Moderation Test Result</b>\n"
+        f"🔗 Link detected: <b>{'YES' if has_link else 'NO'}</b> {html.escape(link_detail)}\n"
+        f"🛡️ Violation detected: <b>{'YES' if has_viol else 'NO'}</b> {html.escape(f'[{cat}] {reason}' if has_viol else '')}",
+        parse_mode="HTML",
+    )
+
+
+# ─── Group, Supergroup & Channel Guard Handlers ───────────────────────────────
+
+@bot.my_chat_member_handler()
+def handle_my_chat_member(event: telebot.types.ChatMemberUpdated):
+    """Track whenever the bot is added, promoted, demoted, or removed from any group/channel."""
+    chat = event.chat
+    new_status = getattr(event.new_chat_member, "status", "unknown")
+    title = getattr(chat, "title", None) or str(chat.id)
+    ctype = getattr(chat, "type", "group")
+
+    if new_status in ("left", "kicked"):
+        sheets.register_monitored_chat(chat.id, title, ctype, new_status)
+        return
+
+    sheets.register_monitored_chat(chat.id, title, ctype, "active")
+    perms = security.get_bot_chat_permissions(bot, chat.id)
+    notice = (
+        f"🛡️ <b>K-12 Guard Updated</b>\n"
+        f"💬 Chat: {html.escape(title)} (<code>{chat.id}</code>, {ctype})\n"
+        f"📌 Bot Status: <code>{new_status}</code> | "
+        f"Can Delete: <b>{perms.get('can_delete_messages')}</b> | "
+        f"Can Restrict: <b>{perms.get('can_restrict_members')}</b>"
+    )
+    for admin_id in config.ADMIN_IDS:
+        try:
+            bot.send_message(admin_id, notice, parse_mode="HTML")
+        except Exception:
+            pass
+
+
+@bot.chat_member_handler()
+def handle_chat_member_update(event: telebot.types.ChatMemberUpdated):
+    """Keep admin cache fresh when someone is promoted or demoted."""
+    uid = getattr(getattr(event.new_chat_member, "user", None), "id", None)
+    security.invalidate_admin_cache(event.chat.id, uid)
+
+
+@bot.channel_post_handler(content_types=telebot.util.content_type_media)
+@bot.edited_channel_post_handler(content_types=telebot.util.content_type_media)
+def handle_channel_post(message: telebot.types.Message):
+    """Protect all channels the bot is in (nude-proof & severe explicit guard)."""
+    eval_res = moderation.evaluate_message(bot, message)
+    if eval_res["violating"]:
+        moderation.enforce_moderation(bot, message, eval_res)
+
+
+@bot.edited_message_handler(chat_types=["group", "supergroup"], content_types=telebot.util.content_type_media)
+def handle_edited_group_message(message: telebot.types.Message):
+    """Prevent members from bypassing rules by editing clean messages into links/harassment."""
+    eval_res = moderation.evaluate_message(bot, message)
+    if eval_res["violating"]:
+        moderation.enforce_moderation(bot, message, eval_res)
+
+
+@bot.message_handler(chat_types=["group", "supergroup"], content_types=telebot.util.content_type_media)
+def handle_group_message(message: telebot.types.Message):
+    """
+    Guard ALL groups/supergroups the bot is in:
+      1. Run link + bilingual harassment + nude-proof media checks first.
+      2. If clean and it's an admin command, execute admin management action.
+      3. Otherwise remain silent (never spam donation prompts into group chats).
+    """
+    eval_res = moderation.evaluate_message(bot, message)
+    if eval_res["violating"]:
+        moderation.enforce_moderation(bot, message, eval_res)
+        return
+
+    text = (getattr(message, "text", None) or "").strip()
+    if not text.startswith("/"):
+        return
+
+    cmd = text.split()[0].split("@")[0].lower()
+    if cmd not in (
+        "/admin", "/mod_status", "/mod_settings",
+        "/banword", "/unbanword", "/banwords",
+        "/mod_logs", "/unmute", "/test_mod",
+    ):
+        return
+
+    if not eval_res.get("sender_is_admin"):
+        return
+
+    if cmd == "/admin":
+        bot.send_message(message.chat.id, MSG.ADMIN_MENU, parse_mode="HTML")
+    elif cmd == "/mod_status":
+        _handle_mod_status(message.chat.id)
+    elif cmd == "/mod_settings":
+        _handle_mod_settings(message)
+    elif cmd == "/banword":
+        _handle_banword(message)
+    elif cmd == "/unbanword":
+        _handle_unbanword(message)
+    elif cmd == "/banwords":
+        _handle_banwords_list(message.chat.id)
+    elif cmd == "/mod_logs":
+        _handle_mod_logs(message.chat.id)
+    elif cmd == "/unmute":
+        _handle_unmute(message)
+    elif cmd == "/test_mod":
+        _handle_test_mod(message)
+
+
+# ─── Private Chat Commands ────────────────────────────────────────────────────
+
+@bot.message_handler(chat_types=["private"], commands=["start"])
 def cmd_start(message: telebot.types.Message):
     user_id  = message.from_user.id
     chat_id  = message.chat.id
     username = message.from_user.username or message.from_user.first_name or str(user_id)
 
     if not security.is_member_of_allowed_chat(bot, user_id):
-        # No link or button — only insiders who already know the channel can proceed
         bot.send_message(chat_id, MSG.NOT_MEMBER)
         return
 
@@ -111,17 +588,27 @@ def cmd_start(message: telebot.types.Message):
     _send_welcome(bot, chat_id, user_id, username)
 
 
-# ─── /cancel command ──────────────────────────────────────────────────────────
-
-@bot.message_handler(commands=["cancel"])
+@bot.message_handler(chat_types=["private"], commands=["cancel"])
 def cmd_cancel(message: telebot.types.Message):
     state.reset(message.from_user.id)
     bot.send_message(message.chat.id, MSG.CANCEL_MSG)
 
 
-# ─── /admin command ───────────────────────────────────────────────────────────
+@bot.message_handler(chat_types=["private"], commands=["certificate", "cert"])
+def cmd_certificate(message: telebot.types.Message):
+    user_id = message.from_user.id
+    chat_id = message.chat.id
 
-@bot.message_handler(commands=["admin"])
+    if not security.is_member_of_allowed_chat(bot, user_id):
+        bot.send_message(chat_id, MSG.NOT_MEMBER)
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    custom_name = parts[1].strip() if len(parts) > 1 else None
+    _send_certificate_for_user(chat_id, message.from_user, custom_name=custom_name)
+
+
+@bot.message_handler(chat_types=["private"], commands=["admin"])
 def cmd_admin(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
@@ -129,9 +616,7 @@ def cmd_admin(message: telebot.types.Message):
     bot.send_message(message.chat.id, MSG.ADMIN_MENU, parse_mode="HTML")
 
 
-# ─── /stats command ───────────────────────────────────────────────────────────
-
-@bot.message_handler(commands=["stats"])
+@bot.message_handler(chat_types=["private"], commands=["stats"])
 def cmd_stats(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
@@ -152,9 +637,7 @@ def cmd_stats(message: telebot.types.Message):
     bot.send_message(message.chat.id, text, parse_mode="HTML")
 
 
-# ─── /accounts command ────────────────────────────────────────────────────────
-
-@bot.message_handler(commands=["accounts"])
+@bot.message_handler(chat_types=["private"], commands=["accounts"])
 def cmd_accounts(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
@@ -168,16 +651,20 @@ def cmd_accounts(message: telebot.types.Message):
     lines = ["💳 <b>ငွေလွှဲ အကောင့်များ</b>", "─────────────────────"]
     for a in accounts:
         active = "✅" if str(a.get("Active", "")).upper() in ("TRUE", "YES", "1") else "❌"
-        lines.append(
-            f"{active} <b>{a.get('Class','')} — {a.get('Method','')}</b>\n"
-            f"   👤 {a.get('Account Name','')} | {a.get('Account Number','')}"
-        )
+        cls = html.escape(str(a.get("Class", "")))
+        parts = []
+        for m in ("KBZ", "Wave", "NUG"):
+            num = str(a.get(f"{m} Number", "")).strip()
+            name = str(a.get(f"{m} Name", "")).strip()
+            if num:
+                parts.append(f"   • {m}: {html.escape(name)} | <code>{html.escape(num)}</code>")
+        if not parts and a.get("Method"):
+            parts.append(f"   • {html.escape(str(a.get('Method','')))}: {html.escape(str(a.get('Account Name','')))} | {html.escape(str(a.get('Account Number','')))}")
+        lines.append(f"{active} <b>{cls}</b>\n" + "\n".join(parts))
     bot.send_message(message.chat.id, "\n".join(lines), parse_mode="HTML")
 
 
-# ─── /broadcast command ───────────────────────────────────────────────────────
-
-@bot.message_handler(commands=["broadcast"])
+@bot.message_handler(chat_types=["private"], commands=["broadcast"])
 def cmd_broadcast(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
@@ -186,15 +673,146 @@ def cmd_broadcast(message: telebot.types.Message):
     bot.send_message(message.chat.id, MSG.BROADCAST_PROMPT)
 
 
+@bot.message_handler(chat_types=["private"], commands=["mod_status"])
+def cmd_mod_status(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_mod_status(message.chat.id)
+
+
+@bot.message_handler(chat_types=["private"], commands=["mod_settings"])
+def cmd_mod_settings(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_mod_settings(message)
+
+
+@bot.message_handler(chat_types=["private"], commands=["banword"])
+def cmd_banword(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_banword(message)
+
+
+@bot.message_handler(chat_types=["private"], commands=["unbanword"])
+def cmd_unbanword(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_unbanword(message)
+
+
+@bot.message_handler(chat_types=["private"], commands=["banwords"])
+def cmd_banwords(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_banwords_list(message.chat.id)
+
+
+@bot.message_handler(chat_types=["private"], commands=["mod_logs"])
+def cmd_mod_logs(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_mod_logs(message.chat.id)
+
+
+@bot.message_handler(chat_types=["private"], commands=["unmute"])
+def cmd_unmute(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_unmute(message)
+
+
+@bot.message_handler(chat_types=["private"], commands=["test_mod"])
+def cmd_test_mod(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_test_mod(message)
+
+
 # ─── Inline keyboard callbacks ────────────────────────────────────────────────
 
 @bot.callback_query_handler(func=lambda c: True)
 def handle_callback(call: telebot.types.CallbackQuery):
     user_id = call.from_user.id
     chat_id = call.message.chat.id
-    data    = call.data
+    msg_id  = call.message.message_id
+    data    = call.data or ""
 
-    bot.answer_callback_query(call.id)
+    _safe_answer_callback(call.id)
+
+    # ── Moderation settings dashboard callbacks ───────────────────────────────
+    if data == "mod_chats":
+        if not security.is_admin(user_id):
+            return
+        chats = sheets.get_monitored_chats()
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        kb.add(telebot.types.InlineKeyboardButton("🌐 GLOBAL Default Policy", callback_data="mod_select:GLOBAL"))
+        for c in chats:
+            cid_str = str(c.get("Chat ID", "")).strip()
+            title = str(c.get("Title", cid_str))[:35]
+            kb.add(telebot.types.InlineKeyboardButton(f"💬 {title} ({cid_str})", callback_data=f"mod_select:{cid_str}"))
+        bot.edit_message_text(
+            "🛡️ <b>Select a group/channel or GLOBAL policy to manage:</b>",
+            chat_id, msg_id, parse_mode="HTML", reply_markup=kb,
+        )
+        return
+
+    if data.startswith("mod_select:"):
+        target_id = data.split(":", 1)[1]
+        if not security.is_admin(user_id):
+            return
+        text, kb = _build_mod_settings_view(target_id, show_back=(call.message.chat.type == "private"))
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("mod_toggle:"):
+        _, target_id, field = data.split(":", 2)
+        if not (security.is_admin(user_id) or (target_id.lstrip("-").isdigit() and security.is_chat_admin(bot, int(target_id), user_id=user_id))):
+            return
+        if field not in ("links_admin_only", "harassment_proof", "nude_proof", "media_lock", "warn_in_chat"):
+            return
+        curr = sheets.get_chat_mod_settings(target_id)
+        sheets.update_chat_mod_settings(target_id, **{field: not bool(curr.get(field))})
+        text, kb = _build_mod_settings_view(target_id, show_back=(call.message.chat.type == "private"))
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("mod_strikes:"):
+        target_id = data.split(":", 1)[1]
+        if not (security.is_admin(user_id) or (target_id.lstrip("-").isdigit() and security.is_chat_admin(bot, int(target_id), user_id=user_id))):
+            return
+        curr = sheets.get_chat_mod_settings(target_id)
+        cycle = [0, 1, 3, 5]
+        cur_val = int(curr.get("auto_mute_strikes", 3))
+        nxt = cycle[(cycle.index(cur_val) + 1) % len(cycle)] if cur_val in cycle else 3
+        sheets.update_chat_mod_settings(target_id, auto_mute_strikes=nxt)
+        text, kb = _build_mod_settings_view(target_id, show_back=(call.message.chat.type == "private"))
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    # ── Certificate callbacks ─────────────────────────────────────────────────
+    if data == "get_cert":
+        if not security.is_member_of_allowed_chat(bot, user_id):
+            bot.send_message(chat_id, MSG.NOT_MEMBER)
+            return
+        _send_certificate_for_user(chat_id, call.from_user)
+        return
+
+    if data == "get_cert_custom":
+        if not security.is_member_of_allowed_chat(bot, user_id):
+            bot.send_message(chat_id, MSG.NOT_MEMBER)
+            return
+        state.set_step(user_id, "waiting_cert_name")
+        bot.send_message(chat_id, MSG.ASK_CERT_NAME)
+        return
 
     # ── begin (after welcome) ─────────────────────────────────────────────────
     if data == "begin":
@@ -213,17 +831,20 @@ def handle_callback(call: telebot.types.CallbackQuery):
         class_name = data.split(":", 1)[1]
         state.update_data(user_id, class_name=class_name)
 
-        # Dynamically load methods for this class from sheet
         methods = sheets.get_methods_for_class(class_name)
         if not methods:
-            bot.send_message(chat_id, f"⚠️ <b>{class_name}</b> အတွက် ငွေလွှဲ အကောင့် မရှိသေးပါ။\nAdmin ထံ ဆက်သွယ်ပါ။", parse_mode="HTML")
+            bot.send_message(
+                chat_id,
+                f"⚠️ <b>{html.escape(class_name)}</b> အတွက် ငွေလွှဲ အကောင့် မရှိသေးပါ။\nAdmin ထံ ဆက်သွယ်ပါ။",
+                parse_mode="HTML",
+            )
             state.reset(user_id)
             return
 
         state.set_step(user_id, "waiting_method")
         bot.send_message(
             chat_id,
-            f"📚 တန်း - <b>{class_name}</b>\n\n{MSG.CHOOSE_METHOD}",
+            f"📚 တန်း - <b>{html.escape(class_name)}</b>\n\n{MSG.CHOOSE_METHOD}",
             parse_mode="HTML",
             reply_markup=_make_method_keyboard(methods),
         )
@@ -231,7 +852,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
 
     # ── method selection ──────────────────────────────────────────────────────
     if data.startswith("method:"):
-        method = data.split(":", 1)[1]  # "Wave" or "NUG"
+        method = data.split(":", 1)[1]
         state.update_data(user_id, method=method)
 
         data_dict  = state.get_data(user_id)
@@ -242,11 +863,12 @@ def handle_callback(call: telebot.types.CallbackQuery):
             bot.send_message(chat_id, MSG.NO_ACCOUNT.format(_method_label(method)))
             return
 
-        state.update_data(user_id,
-                          account_name=account["account_name"],
-                          account_number=account["account_number"])
+        state.update_data(
+            user_id,
+            account_name=account["account_name"],
+            account_number=account["account_number"],
+        )
 
-        # Universal account display — works for Wave, NUG, KBZ, or any method
         m_upper = method.upper()
         if "NUG" in m_upper:
             account_text = MSG.SHOW_ACCOUNT_NUG.format(
@@ -254,7 +876,6 @@ def handle_callback(call: telebot.types.CallbackQuery):
                 account_number=account["account_number"],
             )
         else:
-            # Wave, KBZ, CB, AYA — all use phone-number style display
             account_text = MSG.SHOW_ACCOUNT_WAVE.format(
                 account_name=account["account_name"],
                 account_number=account["account_number"],
@@ -269,15 +890,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
 
+# ─── Private Text message handler ─────────────────────────────────────────────
 
-# ─── Text message handler ─────────────────────────────────────────────────────
-
-@bot.message_handler(content_types=["text"])
+@bot.message_handler(chat_types=["private"], content_types=["text"])
 def handle_text(message: telebot.types.Message):
-    user_id  = message.from_user.id
-    chat_id  = message.chat.id
-    text     = message.text.strip()
-    step     = state.get_step(user_id)
+    user_id = message.from_user.id
+    chat_id = message.chat.id
+    text    = (message.text or "").strip()
+    step    = state.get_step(user_id)
 
     # ── Admin broadcast input ─────────────────────────────────────────────────
     if step == "admin_broadcast" and security.is_admin(user_id):
@@ -290,8 +910,18 @@ def handle_text(message: telebot.types.Message):
         bot.send_message(
             chat_id,
             MSG.BROADCAST_SENT.format(count=sent) +
-            (f"\n⚠️ {failed} ဦးထံ ပေးပို့မရပါ" if failed else "")
+            (f"\n⚠️ {failed} ဦးထံ ပေးပို့မရပါ" if failed else ""),
         )
+        return
+
+    # ── Custom certificate name input ─────────────────────────────────────────
+    if step == "waiting_cert_name":
+        if text.lower() == "/cancel":
+            state.reset(user_id)
+            bot.send_message(chat_id, MSG.CANCEL_MSG)
+            return
+        state.reset(user_id)
+        _send_certificate_for_user(chat_id, message.from_user, custom_name=text)
         return
 
     # ── Student ID input ──────────────────────────────────────────────────────
@@ -305,14 +935,15 @@ def handle_text(message: telebot.types.Message):
 
         classes = sheets.get_all_classes()
         if not classes:
-            # Fallback: Grade 1–12
             classes = [f"Grade {i}" for i in range(1, 13)]
 
         kb = _make_class_keyboard(classes)
-        bot.send_message(chat_id,
-                         f"🎓 Student ID - <b>{normalized}</b>\n\n{MSG.CHOOSE_CLASS}",
-                         parse_mode="HTML",
-                         reply_markup=kb)
+        bot.send_message(
+            chat_id,
+            f"🎓 Student ID - <b>{normalized}</b>\n\n{MSG.CHOOSE_CLASS}",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
         return
 
     # ── Amount input ──────────────────────────────────────────────────────────
@@ -328,7 +959,6 @@ def handle_text(message: telebot.types.Message):
 
     # ── Unexpected text ───────────────────────────────────────────────────────
     if step == "idle":
-        # Re-prompt welcome
         if not security.is_member_of_allowed_chat(bot, user_id):
             bot.send_message(chat_id, MSG.NOT_MEMBER)
             return
@@ -337,19 +967,18 @@ def handle_text(message: telebot.types.Message):
         bot.send_message(chat_id, "⚠️ ကျေးဇူးပြု၍ မှန်ကန်သော အချက်အလက် ပေးပို့ပါ သို့မဟုတ် /cancel နှိပ်ပါ")
 
 
-# ─── Photo handler (screenshot) ───────────────────────────────────────────────
+# ─── Private Photo handler (donation screenshot) ──────────────────────────────
 
-@bot.message_handler(content_types=["photo"])
+@bot.message_handler(chat_types=["private"], content_types=["photo"])
 def handle_photo(message: telebot.types.Message):
-    user_id  = message.from_user.id
-    chat_id  = message.chat.id
-    step     = state.get_step(user_id)
+    user_id = message.from_user.id
+    chat_id = message.chat.id
+    step    = state.get_step(user_id)
 
     if step != "waiting_screenshot":
         bot.send_message(chat_id, "⚠️ ယခု Screenshot မလိုအပ်သေးပါ။ /start နှိပ်ပြီး ပြန်စပါ")
         return
 
-    # Rate limit check
     wait = state.check_rate_limit(user_id, config.RATE_LIMIT_SECONDS)
     if wait:
         bot.send_message(chat_id, MSG.RATE_LIMITED.format(seconds=wait))
@@ -359,33 +988,37 @@ def handle_photo(message: telebot.types.Message):
     processing_msg = bot.send_message(chat_id, MSG.PROCESSING)
 
     try:
-        data_dict = state.get_data(user_id)
-        student_id    = data_dict.get("student_id", "")
-        class_name    = data_dict.get("class_name", "")
-        method        = data_dict.get("method", "")
+        data_dict      = state.get_data(user_id)
+        student_id     = data_dict.get("student_id", "")
+        class_name     = data_dict.get("class_name", "")
+        method         = data_dict.get("method", "")
         entered_amount = data_dict.get("entered_amount", "")
-        account_name  = data_dict.get("account_name", "")
+        account_name   = data_dict.get("account_name", "")
         account_number = data_dict.get("account_number", "")
 
         # ── Download photo ────────────────────────────────────────────────────
-        photo   = max(message.photo, key=lambda p: p.file_size)
-        file_info = bot.get_file(photo.file_id)
+        photo       = max(message.photo, key=lambda p: p.file_size or 0)
+        file_info   = bot.get_file(photo.file_id)
         image_bytes = bot.download_file(file_info.file_path)
 
-        # ── Gemini extraction ──────────────────────────────────────────────────
+        # ── OCR extraction ────────────────────────────────────────────────────
         extracted = extract_payment_info(image_bytes)
 
         if "error" in extracted:
             err_detail = extracted.get("error", "unknown")
-            print(f"[handler] Gemini extraction error: {err_detail}")
-            bot.delete_message(chat_id, processing_msg.message_id)
-            bot.send_message(chat_id, f"❌ Gemini error:\n<code>{err_detail[:300]}</code>", parse_mode="HTML")
+            print(f"[handler] OCR extraction error: {err_detail}")
+            _safe_delete(chat_id, processing_msg.message_id)
+            bot.send_message(
+                chat_id,
+                f"{MSG.EXTRACTION_FAILED}\n<code>{html.escape(err_detail[:200])}</code>",
+                parse_mode="HTML",
+            )
             state.set_step(user_id, "waiting_screenshot")
             return
 
         # ── Status check ───────────────────────────────────────────────────────
         if extracted.get("status") != "Success":
-            bot.delete_message(chat_id, processing_msg.message_id)
+            _safe_delete(chat_id, processing_msg.message_id)
             bot.send_message(chat_id, MSG.NOT_SUCCESS.format(
                 status=extracted.get("status", "unknown")
             ))
@@ -395,25 +1028,21 @@ def handle_photo(message: telebot.types.Message):
         # ── Duplicate TX check ─────────────────────────────────────────────────
         tx_id = extracted.get("transaction_id", "")
         if tx_id and sheets.is_duplicate_transaction(tx_id, student_id):
-            bot.delete_message(chat_id, processing_msg.message_id)
+            _safe_delete(chat_id, processing_msg.message_id)
             bot.send_message(chat_id, MSG.DUPLICATE_TX)
             state.reset(user_id)
             return
 
         # ── Account verification ───────────────────────────────────────────────
         to_account = extracted.get("to_account", "")
-        if account_number and to_account:
-            # Soft check: normalize both (strip *, spaces, lowercase)
-            norm_expected = re.sub(r"[^a-z0-9]", "", account_number.lower())
-            norm_found    = re.sub(r"[^a-z0-9]", "", to_account.lower())
-            if norm_expected and norm_found and norm_expected not in norm_found and norm_found not in norm_expected:
-                bot.delete_message(chat_id, processing_msg.message_id)
-                bot.send_message(chat_id, MSG.WRONG_ACCOUNT.format(
-                    expected=account_number,
-                    found=to_account,
-                ))
-                state.set_step(user_id, "waiting_screenshot")
-                return
+        if not _accounts_match(account_number, extracted):
+            _safe_delete(chat_id, processing_msg.message_id)
+            bot.send_message(chat_id, MSG.WRONG_ACCOUNT.format(
+                expected=account_number,
+                found=to_account or "-",
+            ))
+            state.set_step(user_id, "waiting_screenshot")
+            return
 
         # ── Upload to Drive ────────────────────────────────────────────────────
         method_prefix = method.lower().replace("pay", "")  # kbz, wave, nug
@@ -421,7 +1050,7 @@ def handle_photo(message: telebot.types.Message):
         screenshot_link = upload_screenshot(image_bytes, filename)
 
         # ── Save to Sheets ─────────────────────────────────────────────────────
-        username = message.from_user.username or message.from_user.first_name or str(user_id)
+        username  = message.from_user.username or message.from_user.first_name or str(user_id)
         ss_amount = extracted.get("amount", "")
 
         saved = sheets.append_donation(
@@ -432,7 +1061,7 @@ def handle_photo(message: telebot.types.Message):
             ss_amount      = ss_amount,
             date_time      = extracted.get("date_time", ""),
             from_account   = extracted.get("from_account", ""),
-            to_account     = extracted.get("to_account", ""),
+            to_account     = to_account,
             transaction_id = tx_id,
             screenshot_link= screenshot_link,
             submitted_by   = username,
@@ -440,41 +1069,44 @@ def handle_photo(message: telebot.types.Message):
         )
 
         if not saved:
-            bot.delete_message(chat_id, processing_msg.message_id)
+            _safe_delete(chat_id, processing_msg.message_id)
             bot.send_message(chat_id, "❌ မှတ်တမ်း တင်မရပါ။ ထပ်မံကြိုးစားပါ။")
             state.set_step(user_id, "waiting_screenshot")
             return
 
-        bot.delete_message(chat_id, processing_msg.message_id)
+        _safe_delete(chat_id, processing_msg.message_id)
 
         if not ss_amount or not tx_id:
             raw_text = extracted.get("raw_text", "No raw text")
-            bot.send_message(chat_id, f"⚠️ OCR successfully ran but couldn't find the exact numbers. Raw OCR output:\n\n<pre>{raw_text}</pre>", parse_mode="HTML")
+            bot.send_message(
+                chat_id,
+                f"⚠️ OCR ဖတ်ရှုပြီးသော်လည်း အချက်အလက်အချို့ မပြည့်စုံပါ:\n\n<pre>{html.escape(raw_text[:800])}</pre>",
+                parse_mode="HTML",
+            )
 
         state.record_submission(user_id)
         state.reset(user_id)
 
-        # ── Build thank-you message ────────────────────────────────────────────
+        # ── Build thank-you message + Certificate button ───────────────────────
         thank_you_tpl = sheets.get_setting("thank_you_message", MSG.DEFAULT_THANK_YOU)
         thank_you = thank_you_tpl.format(
-            student_id    = student_id,
-            class_name    = class_name,
-            method        = f"{MSG.WAVE_LABEL if method == 'Wave' else MSG.NUG_LABEL}",
-            amount        = f"{int(entered_amount):,}",
-            account_name  = account_name,
-            transaction_id= tx_id or "-",
-            date_time     = extracted.get("date_time", "-"),
+            student_id     = student_id,
+            class_name     = class_name,
+            method         = _method_label(method),
+            amount         = f"{int(entered_amount):,}",
+            account_name   = account_name,
+            transaction_id = tx_id or "-",
+            date_time      = extracted.get("date_time", "-"),
         )
 
-        bot.send_message(chat_id, thank_you)
+        bot.send_message(chat_id, thank_you, reply_markup=_make_certificate_keyboard())
 
-        # Note about dual-student SS if amounts differ
-        if ss_amount and entered_amount and ss_amount != entered_amount:
+        if ss_amount and entered_amount and str(ss_amount).strip() != str(entered_amount).strip():
             bot.send_message(chat_id, MSG.AMOUNT_NOTE)
 
     except Exception as e:
         print(f"[webhook] handle_photo error: {e}")
-        bot.delete_message(chat_id, processing_msg.message_id)
+        _safe_delete(chat_id, processing_msg.message_id)
         bot.send_message(chat_id, "❌ အမှားတစ်ခု ဖြစ်ပွားသည်။ ထပ်မံကြိုးစားပါ။")
         state.set_step(user_id, "waiting_screenshot")
 
@@ -494,7 +1126,6 @@ class handler(BaseHTTPRequestHandler):
 
     def _original_path(self) -> str:
         """Get the original request path before Vercel rewrites it."""
-        # Vercel sets X-Forwarded-Uri or X-Now-Route-Matches with original path
         uri = self.headers.get("X-Forwarded-Uri", "") or self.headers.get("X-Now-Route-Matches", "")
         if uri:
             return uri.split("?")[0]
@@ -502,7 +1133,6 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         from urllib.parse import urlparse, parse_qs
-        # Parse full URL including query string
         raw = self.headers.get("X-Forwarded-Uri", "") or self.path
         parsed = urlparse(raw)
         path = parsed.path
@@ -532,11 +1162,7 @@ class handler(BaseHTTPRequestHandler):
             "path": path,
         }))
 
-
-
     def do_POST(self):
-        # All POSTs to /api/index come from Telegram webhook
-        # Validate webhook secret
         if config.WEBHOOK_SECRET:
             secret_header = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
             if secret_header != config.WEBHOOK_SECRET:

@@ -107,10 +107,20 @@ CANCEL_MSG = "❌ ပယ်ဖျက်လိုက်သည်။ /start နှ
 # ─── Admin Strings ─────────────────────────────────────────────────────────────
 
 ADMIN_MENU = (
-    "👨‍💼 Admin မီနူး\n\n"
+    "👨‍💼 <b>Admin မီနူး</b>\n\n"
+    "<b>💰 လှူဒါန်းမှု စီမံခန့်ခွဲမှု</b>\n"
     "/stats — နေ့စဉ်/လစဉ် ဝင်ငွေ စစ်ဆေးမည်\n"
     "/accounts — ငွေလွှဲ အကောင့်များ ကြည့်မည်\n"
-    "/broadcast — သတင်းစကားများ ပို့မည်\n"
+    "/broadcast — သတင်းစကားများ ပို့မည်\n\n"
+    "<b>🛡️ K-12 ကျောင်း လုံခြုံရေး (Groups & Channels)</b>\n"
+    "/mod_status — Group/Channel များနှင့် Bot အခြေအနေ စစ်မည်\n"
+    "/mod_settings — လုံခြုံရေး စည်းမျဉ်းများ ဖွင့်/ပိတ် ပြင်မည်\n"
+    "/banword &lt;word&gt; — တားမြစ်စကားလုံး ထည့်မည် (EN/MM)\n"
+    "/unbanword &lt;word&gt; — တားမြစ်စကားလုံး ဖယ်မည်\n"
+    "/banwords — တားမြစ်စကားလုံး စာရင်း ကြည့်မည်\n"
+    "/mod_logs — ဖျက်သိမ်းခဲ့သည့် မှတ်တမ်းများ ကြည့်မည်\n"
+    "/unmute &lt;user_id&gt; — Mute ဖြုတ်ပေးမည်\n"
+    "/test_mod &lt;text&gt; — စာသား စစ်ဆေးမှု စမ်းသပ်မည်"
 )
 
 NOT_ADMIN = "⛔ Admin သာ ဤ command ကို အသုံးပြုနိုင်သည်။"
@@ -154,3 +164,57 @@ DEFAULT_THANK_YOU = (
 
 START_BUTTON = "🚀 ဆက်လုပ်ရန်"
 CANCEL_BUTTON = "❌ ပယ်ဖျက်မည်"
+
+# ─── Certificate ───────────────────────────────────────────────────────────────
+
+CERTIFICATE_CAPTION = (
+    "🎓 သင်၏ လှူဒါန်းမှု လက်မှတ်\n\n"
+    "ကျောင်းထောက်ပံ့မှုအတွက် ကျေးဇူးအများကြီး တင်ပါသည် 🙏"
+)
+
+CERTIFICATE_GENERATING = "⏳ လက်မှတ် ပြုလုပ်နေသည်..."
+
+NO_CERTIFICATE = (
+    "📭 သင်၏ လှူဒါန်းမှု မှတ်တမ်း မတွေ့ပါ။\n"
+    "ဦးစွာ /start နှိပ်ပြီး လှူဒါန်းမှု ပြုလုပ်ပါ။"
+)
+
+CERTIFICATE_FAILED = (
+    "⚠️ လက်မှတ် ပြုလုပ်မရပါ။\n"
+    "ဆက်သွယ်ရေးအခက်အခဲ ရှိနိုင်သည် — နောက်မှ ထပ်ကြိုးစားပါ။"
+)
+
+CERT_BUTTON = "🎓 လက်မှတ် ထုတ်ယူမည်"
+CERT_CUSTOM_NAME_BUTTON = "✏️ အမည်ပြောင်းပြီး ထုတ်ယူမည်"
+ASK_CERT_NAME = (
+    "✏️ လက်မှတ်ပေါ်တွင် ဖော်ပြလိုသော အမည်ကို ရိုက်ထည့်ပါ\n"
+    "(အင်္ဂလိပ်စာဖြင့် ရိုက်ထည့်ပါက ပိုမိုသေသပ်လှပပါသည် — ဥပမာ: Ma Hnin Wai)\n\n"
+    "/cancel နှိပ်၍ ပယ်ဖျက်နိုင်သည်။"
+)
+
+# ─── K-12 Moderation Warnings (Bilingual: Burmese + English) ───────────────────
+
+MOD_WARN_LINK = (
+    "⛔ {mention} — Admin များသာ Link ပေးပို့ခွင့် ရှိပါသည်။\n"
+    "Only admins are permitted to send links in this school chat. [Strike {strikes}]"
+)
+
+MOD_WARN_HARASSMENT = (
+    "🛡️ {mention} — ကျောင်းပတ်ဝန်းကျင်နှင့် မသင့်လျော်သော စကားလုံး/နှောင့်ယှက်မှုကို ဖယ်ရှားလိုက်ပါသည်။\n"
+    "Inappropriate language or harassment is strictly prohibited in this K-12 environment. [Strike {strikes}]"
+)
+
+MOD_WARN_NSFW = (
+    "🔞 {mention} — မသင့်လျော်သော ပုံ/စာ (NSFW/Nudity) ကို ဖယ်ရှားလိုက်ပါသည်။\n"
+    "Explicit or unsafe media/content is strictly prohibited in this K-12 school chat. [Strike {strikes}]"
+)
+
+MOD_WARN_MEDIA_LOCK = (
+    "🔒 {mention} — ယခုအချိန်တွင် Admin များသာ မီဒီယာ ပေးပို့ခွင့် ရှိပါသည်။\n"
+    "Media sharing is currently restricted to admins only."
+)
+
+MOD_MUTED_NOTICE = (
+    "🔇 {mention} သည် စည်းကမ်းချိုးဖောက်မှုကြောင့် {minutes} မိနစ် စာပို့ခွင့် ယာယီပိတ်သိမ်းခံရပါသည်။\n"
+    "User muted for {minutes} minutes due to repeated or severe K-12 policy violations."
+)

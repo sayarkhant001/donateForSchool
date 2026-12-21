@@ -1,14 +1,15 @@
 """
-lib/state.py — In-memory conversation state manager.
+lib/state.py — In-memory conversation state & strike manager.
 
 State machine steps:
   idle               → not in a flow
   waiting_student_id → asked for student ID (e.g. G9A001)
   waiting_class      → asked to choose class
-  waiting_method     → asked to choose Wave or NUG
+  waiting_method     → asked to choose KBZ, Wave, or NUG
   waiting_amount     → asked to type amount
   waiting_screenshot → asked to send payment screenshot
-  processing         → screenshot received, Gemini/Drive/Sheets running
+  waiting_cert_name  → user tapped custom certificate name button
+  processing         → screenshot received, OCR/Drive/Sheets running
   admin_broadcast    → admin typed /broadcast, waiting for message text
 """
 import time
@@ -19,6 +20,9 @@ _states: dict[int, dict] = {}
 
 # Rate limiter: { user_id: last_submission_timestamp }
 _rate_limits: dict[int, float] = {}
+
+# Moderation strikes: { (chat_id, user_id): count }
+_strikes: dict[tuple[int, int], int] = {}
 
 
 def get_step(user_id: int) -> str:
@@ -62,6 +66,20 @@ def check_rate_limit(user_id: int, limit_seconds: int) -> Optional[int]:
 
 def record_submission(user_id: int):
     _rate_limits[user_id] = time.time()
+
+
+def add_strike(chat_id: int, user_id: int) -> int:
+    key = (chat_id, user_id)
+    _strikes[key] = _strikes.get(key, 0) + 1
+    return _strikes[key]
+
+
+def get_strikes(chat_id: int, user_id: int) -> int:
+    return _strikes.get((chat_id, user_id), 0)
+
+
+def reset_strikes(chat_id: int, user_id: int):
+    _strikes.pop((chat_id, user_id), None)
 
 
 def cleanup_stale(max_age_seconds: int = 3600):

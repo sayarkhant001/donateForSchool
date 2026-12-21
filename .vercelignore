@@ -1,0 +1,14 @@
+.git
+.vercel
+.env*
+*.xlsx
+*.json
+!vercel.json
+logs.txt
+tests/
+Monthly Donor Certi/24.png
+lib/fonts/test_cert.jpg
+lib/fonts/coord_preview.jpg
+lib/fonts/gap_analysis.py
+lib/fonts/test_render.py
+__pycache__/
