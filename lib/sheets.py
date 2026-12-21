@@ -58,17 +58,19 @@ _MOD_SETTINGS_SHEET = "Moderation Settings"
 _MOD_LOGS_SHEET = "Moderation Logs"
 _ADMIN_LOGS_SHEET = "Admin Logs"
 
-_BASE_LOGO_URL = "https://donate-for-school.vercel.app/api/index?logo="
-_LOGO_QUERY_BY_METHOD = {"KBZ": "kbz", "Wave": "wave", "NUG": "nug"}
-
 _SETTINGS_TTL = 120.0
 _MOD_SETTINGS_TTL = 60.0
 _ADMINS_TTL = 60.0
+_ACCOUNTS_TTL = 15.0
+_META_TTL = 8.0
 
 _client: gspread.Client | None = None
 _spreadsheet: gspread.Spreadsheet | None = None
 _settings_cache: dict | None = None
 _settings_cache_ts: float = 0.0
+_accounts_cache: list[dict] | None = None
+_accounts_cache_ts: float = 0.0
+_sheet_meta_cache: tuple[int, float, dict] | None = None
 _donations_header_checked: bool = False
 _known_chats_cache: dict[str, tuple[str, str, str]] = {}
 _mod_settings_cache: dict[str, tuple[float, dict]] = {}
@@ -161,8 +163,12 @@ def clear_caches():
     """Reset in-memory caches (useful for tests or immediate config reload)."""
     global _settings_cache, _settings_cache_ts, _donations_header_checked
     global _sheet_admin_ids_cache, _sheet_admin_cache_ts
+    global _accounts_cache, _accounts_cache_ts, _sheet_meta_cache
     _settings_cache = None
     _settings_cache_ts = 0.0
+    _accounts_cache = None
+    _accounts_cache_ts = 0.0
+    _sheet_meta_cache = None
     _donations_header_checked = False
     _known_chats_cache.clear()
     _mod_settings_cache.clear()
@@ -662,14 +668,25 @@ def get_payment_account(class_name: str, method: str) -> dict | None:
     }
 
 
-def get_all_accounts() -> list[dict]:
-    """Returns all payment account rows (for admin /accounts command)."""
+def get_all_accounts(force_refresh: bool = False) -> list[dict]:
+    """Returns all payment account rows (for admin /accounts command), with short cache to avoid quota spikes."""
+    global _accounts_cache, _accounts_cache_ts
+    now = time.time()
+    if (
+        not force_refresh
+        and _accounts_cache is not None
+        and (now - _accounts_cache_ts) < _ACCOUNTS_TTL
+    ):
+        return _accounts_cache
     try:
         ws = get_sheet(_ACCOUNTS_SHEET)
-        return _table_records(ws, "Class", _ACCOUNTS_HEADERS)
+        recs = _table_records(ws, "Class", _ACCOUNTS_HEADERS)
+        _accounts_cache = recs
+        _accounts_cache_ts = now
+        return recs
     except Exception as e:
         print(f"[sheets] get_all_accounts failed: {e}")
-        return []
+        return _accounts_cache or []
 
 
 # ─── Settings ─────────────────────────────────────────────────────────────────
@@ -834,11 +851,35 @@ def _method_badge_prefix(mk: str) -> str:
     return "💳"
 
 
-def _method_logo_formula(mk: str) -> str:
-    q = _LOGO_QUERY_BY_METHOD.get(mk)
-    if not q:
-        return ""
-    return f'=IMAGE("{_BASE_LOGO_URL}{q}", 1)'
+def _method_brand_mark(mk: str) -> str:
+    """Crisp inline brand badge for Google Sheets Brand column (zero external URL #REF! prompts)."""
+    if mk == "KBZ":
+        return "🟦 K PAY"
+    if mk == "Wave":
+        return "🟨 WAVE"
+    if mk == "NUG":
+        return "🔷 NUG"
+    return "💳 OTHER"
+
+
+def _method_tile_style(m_val_upper: str) -> tuple[dict, dict] | None:
+    """Solid official brand color tile (background, bold foreground) matching KBZPay/WavePay/NUGPay logos."""
+    if "KBZ" in m_val_upper:
+        return (
+            {"red": 0.12, "green": 0.33, "blue": 0.62},
+            {"red": 1.0, "green": 1.0, "blue": 1.0},
+        )
+    if "WAVE" in m_val_upper:
+        return (
+            {"red": 0.98, "green": 0.80, "blue": 0.08},
+            {"red": 0.02, "green": 0.24, "blue": 0.54},
+        )
+    if "NUG" in m_val_upper:
+        return (
+            {"red": 0.11, "green": 0.31, "blue": 0.85},
+            {"red": 1.0, "green": 1.0, "blue": 1.0},
+        )
+    return None
 
 
 def _method_pill_style(m_val_upper: str) -> tuple[dict, dict] | None:
@@ -1337,12 +1378,24 @@ _THEME_GOLD_EXEC = {
 }
 
 
+def _get_sheet_metadata_cached(ss: gspread.Spreadsheet) -> dict:
+    """Fetch spreadsheet metadata with a short TTL to avoid repeating read calls across batch tab updates."""
+    global _sheet_meta_cache
+    now = time.time()
+    ss_key = id(ss)
+    if _sheet_meta_cache is not None and _sheet_meta_cache[0] == ss_key and (now - _sheet_meta_cache[1]) < _META_TTL:
+        return _sheet_meta_cache[2]
+    meta = ss.fetch_sheet_metadata()
+    _sheet_meta_cache = (ss_key, now, meta)
+    return meta
+
+
 def _existing_chart_delete_requests(
     ss: gspread.Spreadsheet, sheet_id: int
 ) -> list[dict]:
     """Build deleteEmbeddedObject requests for all existing charts on `sheet_id`."""
     try:
-        meta = ss.fetch_sheet_metadata()
+        meta = _get_sheet_metadata_cached(ss)
         reqs = []
         for s in meta.get("sheets", []):
             props = s.get("properties", {})
@@ -2845,8 +2898,36 @@ def _format_month_worksheet_with_accounts(
             ]
         )
 
-        # Method pills on individual account rows & provider subtotals
+        # Brand tiles (Col A) & method pills (Col B) on individual account rows & provider subtotals
         for r_idx, mk in account_rows:
+            tile = _method_tile_style(mk.upper())
+            if tile:
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": r_idx - 1,
+                                "endRowIndex": r_idx,
+                                "startColumnIndex": 0,
+                                "endColumnIndex": 1,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": tile[0],
+                                    "textFormat": {
+                                        "bold": True,
+                                        "fontSize": 9,
+                                        "foregroundColor": tile[1],
+                                    },
+                                    "horizontalAlignment": "CENTER",
+                                    "verticalAlignment": "MIDDLE",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)",
+                        }
+                    }
+                )
             p_style = _method_pill_style(mk.upper())
             if p_style:
                 requests.append(
@@ -2897,6 +2978,34 @@ def _format_month_worksheet_with_accounts(
                 }
             )
         for r_idx, mk in audit_rows_meta:
+            tile = _method_tile_style(mk.upper())
+            if tile:
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": r_idx - 1,
+                                "endRowIndex": r_idx,
+                                "startColumnIndex": 0,
+                                "endColumnIndex": 1,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": tile[0],
+                                    "textFormat": {
+                                        "bold": True,
+                                        "fontSize": 9,
+                                        "foregroundColor": tile[1],
+                                    },
+                                    "horizontalAlignment": "CENTER",
+                                    "verticalAlignment": "MIDDLE",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)",
+                        }
+                    }
+                )
             p_style = _method_pill_style(mk.upper())
             if p_style:
                 requests.append(
@@ -3140,7 +3249,7 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
 
         for mk, grp in sections_order:
             start_r = cur_r
-            logo_f = _method_logo_formula(mk)
+            logo_f = _method_brand_mark(mk)
             disp_mk = _method_display_name(mk)
             for a in grp:
                 crit_m = f'D{tx_start}:D, "{mk}*", ' if mk != "Other" else ""
@@ -3193,7 +3302,7 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
             disp_mk = _method_display_name(mk)
             acct_section_rows.append(
                 [
-                    _method_logo_formula(mk),
+                    _method_brand_mark(mk),
                     f"{_method_badge_prefix(mk)} All {disp_mk} Accounts Sum",
                     f"{real_cnt} account(s)",
                     f"{disp_mk} Total",
@@ -3209,7 +3318,7 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
         grand_total_row = cur_r
         acct_section_rows.append(
             [
-                "✅",
+                "✅ TOTAL",
                 "💰 FINAL GRAND TOTAL (All KBZ + Wave + NUG)",
                 "",
                 "AUDIT TOTAL",
@@ -3244,7 +3353,7 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
                     f"🏦 Receiving Account Breakdown — Isolated by Provider ({tab_title})"
                 ],
                 [
-                    "Logo",
+                    "Brand",
                     "Payment Method",
                     "Account Holder Name",
                     "Account Number / ID",
@@ -4035,6 +4144,33 @@ def _format_annual_worksheet(
                         "fields": "userEnteredFormat(horizontalAlignment,verticalAlignment)",
                     }
                 },
+                *[
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": r_idx,
+                                "endRowIndex": r_idx + 1,
+                                "startColumnIndex": 5,
+                                "endColumnIndex": 6,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": _method_tile_style(mk_u)[0],
+                                    "textFormat": {
+                                        "bold": True,
+                                        "fontSize": 9,
+                                        "foregroundColor": _method_tile_style(mk_u)[1],
+                                    },
+                                    "horizontalAlignment": "CENTER",
+                                    "verticalAlignment": "MIDDLE",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)",
+                        }
+                    }
+                    for r_idx, mk_u in ((2, "KBZ"), (3, "WAVE"), (4, "NUG"))
+                ],
                 # Highlight Hero KPI Row 3
                 {
                     "repeatCell": {
@@ -4536,7 +4672,7 @@ def sync_annual_sheet(year: int | None = None) -> dict:
                     "Unit",
                     "Count / Share",
                     "Description",
-                    "Logo",
+                    "Brand",
                     "Payment Method",
                     "Annual Confirmed (Ks)",
                 ],
@@ -4546,7 +4682,7 @@ def sync_annual_sheet(year: int | None = None) -> dict:
                     "Ks",
                     "=F25",
                     f"All confirmed donations in {y}",
-                    _method_logo_formula("KBZ"),
+                    _method_brand_mark("KBZ"),
                     "KBZPay",
                     "=C25",
                 ],
@@ -4556,7 +4692,7 @@ def sync_annual_sheet(year: int | None = None) -> dict:
                     "Ks",
                     "=IF(B3>0, C25/B3, 0)",
                     "Share of annual total",
-                    _method_logo_formula("Wave"),
+                    _method_brand_mark("Wave"),
                     "WavePay",
                     "=D25",
                 ],
@@ -4566,7 +4702,7 @@ def sync_annual_sheet(year: int | None = None) -> dict:
                     "Ks",
                     "=IF(B3>0, D25/B3, 0)",
                     "Share of annual total",
-                    _method_logo_formula("NUG"),
+                    _method_brand_mark("NUG"),
                     "NUGPay",
                     "=E25",
                 ],

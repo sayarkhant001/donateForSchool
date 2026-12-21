@@ -118,7 +118,7 @@ Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အ�
    - **`Admin Logs`:** Admin များ၏ လုပ်ဆောင်ချက်အားလုံး (`CONFIRM_DONATION`, `EDIT_CONFIRM_DONATION`, `REJECT_DONATION`, `BROADCAST`, `ADD_CHAT`, `SET_CHAT_CATEGORY`, `REMOVE_CHAT`, `UNMUTE_USER`, `SYNC_SHEETS`, `SYNC_ANNUAL`) ကို အချိန်/Admin/Target/Result နှင့်တကွ Audit Log အဖြစ် မှတ်တမ်းတင်ပေးသည်။
 3. **လစဉ် Sheet များ (`YYYY Month`, ဥပမာ `2026 December`, `2027 January`):**
    - **Monthly Summary (Rows 1–8) + Charts ၃ ခု:** `Monthly Total`, `🟦 KBZPay Total`, `🟨 WavePay Total`, `🔷 NUGPay Total`, `Pending Verification`, `Rejected` Formula များနှင့် Donut + Bar Chart များ ပါဝင်သည်။
-   - **Isolated Account Breakdown + Provider Subtotals + Final Audit Totals:** KBZPay / WavePay / NUGPay အကောင့်တစ်ခုချင်းစီကို Brand Logo (`=IMAGE(...)`) နှင့်တကွ သီးခြားခွဲထုတ်ပြီး Account တစ်ခုချင်းစီ၏ စုစုပေါင်း၊ Provider Subtotal (`All KBZPay / All WavePay / All NUGPay`) နှင့် `FINAL GRAND TOTAL` ကို Audit စစ်ဆေးရလွယ်ကူစွာ တွက်ချက်ပေးသည်။
+   - **Isolated Account Breakdown + Provider Subtotals + Final Audit Totals:** KBZPay / WavePay / NUGPay အကောင့်တစ်ခုချင်းစီကို Brand Color Badge (`🟦 K PAY`, `🟨 WAVE`, `🔷 NUG`) နှင့်တကွ သီးခြားခွဲထုတ်ပြီး Account တစ်ခုချင်းစီ၏ စုစုပေါင်း၊ Provider Subtotal (`All KBZPay / All WavePay / All NUGPay`) နှင့် `FINAL GRAND TOTAL` ကို Audit စစ်ဆေးရလွယ်ကူစွာ တွက်ချက်ပေးသည်။
    - **လစဉ် အလိုအလျောက် ဖန်တီးခြင်း (Automation):** Vercel Cron (`/api/cron` — နေ့စဉ် `00:00 MMT`) နှင့် `ensure_current_month_sheet()` မှ လသစ်ရောက်သည်နှင့် Tab အသစ် အလိုအလျောက် ဖန်တီးပေးသည်။
 4. **နှစ်စဉ် Annual Report Sheet (`YYYY Annual`, ဥပမာ `2026 Annual`):**
    - **နှစ်စဉ် December 30 ကျော်တိုင်း (Dec 31 00:00 MMT မှစ၍) အလိုအလျောက် ဖန်တီးပေးသည်!**

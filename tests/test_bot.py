@@ -492,11 +492,11 @@ class TestSheetsIntegration(unittest.TestCase):
         self.assertTrue(any('"Wave*"' in f for f in formulas_col_b))
         self.assertTrue(any('"NUG*"' in f for f in formulas_col_b))
 
-        # Isolated Per-Account Breakdown section with Logo col A, Provider Subtotals, and Final Audit Totals
+        # Isolated Per-Account Breakdown section with Brand tile col A, Provider Subtotals, and Final Audit Totals
         self.assertIn("Receiving Account Breakdown", ws_dec.rows[9][0])
         self.assertEqual(
             ws_dec.rows[10][:5],
-            ["Logo", "Payment Method", "Account Holder Name", "Account Number / ID", "Confirmed Total (Ks)"],
+            ["Brand", "Payment Method", "Account Holder Name", "Account Number / ID", "Confirmed Total (Ks)"],
         )
         acct_section_methods = [r[1] for r in ws_dec.rows[11:] if len(r) > 1 and r[1] in ("KBZPay", "WavePay", "NUGPay")]
         self.assertIn("KBZPay", acct_section_methods)
@@ -1484,7 +1484,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.assertEqual(by_acc[("Wave", "09941197735")], 15000)
         self.assertEqual(by_acc[("Wave", "09444555666")], 25000)
 
-        # Verify Google Sheet "2026 December" rows isolate KBZ, Wave, NUG with logos, subtotals & audit block
+        # Verify Google Sheet "2026 December" rows isolate KBZ, Wave, NUG with Brand badges, subtotals & audit block
         ws_dec = self.fake_ss.worksheet("2026 December")
         rows_b = [r[1] if len(r) > 1 else "" for r in ws_dec.rows]
         kbz_sub_idx = rows_b.index("🟦 KBZPay Subtotal")
@@ -1492,7 +1492,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         nug_sub_idx = rows_b.index("🔷 NUGPay Subtotal")
         self.assertLess(kbz_sub_idx, wave_sub_idx)
         self.assertLess(wave_sub_idx, nug_sub_idx)
-        self.assertIn('=IMAGE("https://donate-for-school.vercel.app/api/index?logo=kbz", 1)', ws_dec.rows[11][0])
+        self.assertEqual(ws_dec.rows[11][0], "🟦 K PAY")
         self.assertIn('=SUMIFS(P', ws_dec.rows[11][4])
         self.assertIn(', I', ws_dec.rows[11][4])
         self.assertIn(', D12,', ws_dec.rows[11][4])
