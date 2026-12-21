@@ -484,15 +484,24 @@ class TestSheetsIntegration(unittest.TestCase):
         # Rejected TX allows student retry
         self.assertFalse(sheets.is_duplicate_transaction("TXD4", "G9A013"))
 
-        # Check monthly sheet "2026 December" structure, formulas & computed totals
+        # Check monthly sheet "2026 December" structure: KPI formulas, Per-Account Breakdown (KBZ/Wave/NUG), and transactions
         ws_dec = self.fake_ss.worksheet("2026 December")
         formulas_col_b = [r[1] for r in ws_dec.rows[2:8]]
-        self.assertTrue(any('=SUMIFS(P11:P, O11:O, "Confirmed")' in f for f in formulas_col_b))
+        self.assertTrue(any('=SUMIFS(P' in f and 'O:O' not in f and '"Confirmed")' in f for f in formulas_col_b))
         self.assertTrue(any('"KBZ*"' in f for f in formulas_col_b))
         self.assertTrue(any('"Wave*"' in f for f in formulas_col_b))
         self.assertTrue(any('"NUG*"' in f for f in formulas_col_b))
-        self.assertEqual(ws_dec.rows[9][:4], ["Submitted At", "Student ID", "Class", "Payment Method"])
-        self.assertEqual(len(ws_dec.rows), 14)  # rows 1-10 header/summary + 4 Dec donations
+
+        # Per-Account Breakdown section at rows 10..15+
+        self.assertIn("Receiving Account Breakdown", ws_dec.rows[9][0])
+        self.assertEqual(ws_dec.rows[10][:4], ["Payment Method", "Account Holder Name", "Account Number / ID", "Confirmed Total (Ks)"])
+        acct_section_methods = [r[0] for r in ws_dec.rows[11:] if r and r[0] in ("KBZPay", "WavePay", "NUGPay")]
+        self.assertIn("KBZPay", acct_section_methods)
+        self.assertIn("WavePay", acct_section_methods)
+        self.assertIn("NUGPay", acct_section_methods)
+        tx_hdr_idx = next(i for i, r in enumerate(ws_dec.rows) if r and r[0] == "Submitted At")
+        self.assertEqual(ws_dec.rows[tx_hdr_idx][:4], ["Submitted At", "Student ID", "Class", "Payment Method"])
+        self.assertEqual(len(ws_dec.rows) - (tx_hdr_idx + 1), 4)  # 4 Dec donations below transaction header
 
         m_stats = sheets.get_monthly_stats(2026, 12)
         self.assertEqual(m_stats["total_count"], 3)
@@ -500,6 +509,17 @@ class TestSheetsIntegration(unittest.TestCase):
         self.assertEqual(m_stats["by_method"]["KBZ"], 50000)
         self.assertEqual(m_stats["by_method"]["Wave"], 30000)
         self.assertEqual(m_stats["by_method"]["NUG"], 25000)
+        by_acc = {(a["method"], a["account_number"]): a["confirmed_ks"] for a in m_stats["by_account"]}
+        self.assertEqual(by_acc[("KBZ", "09981059064")], 50000)
+        self.assertEqual(by_acc[("Wave", "09941197735")], 30000)
+        self.assertEqual(by_acc[("NUG", "nug1")], 25000)
+
+        # Telegram monthly stats text displays per-account breakdown cleanly
+        with patch("lib.sheets._mmt_now", return_value=datetime(2026, 12, 21, 12, 0, tzinfo=sheets._MMT_TZ)):
+            stats_txt = app._build_stats_text()
+        self.assertIn("အကောင့်အလိုက် လက်ခံရရှိငွေ", stats_txt)
+        self.assertIn("09981059064", stats_txt)
+        self.assertIn("09941197735", stats_txt)
 
         # Simulate month rollover to January 2027 -> automatic tab creation!
         jan_2027 = datetime(2027, 1, 1, 0, 5, tzinfo=sheets._MMT_TZ)

@@ -159,6 +159,20 @@ def _format_stats_message(s: dict, label: str) -> str:
             f"\n⏳ စိစစ်ရန် ကျန်ရှိ (Pending) - {s['pending_count']} ခု ({s.get('pending_ks', 0):,} Ks)"
         )
 
+    if s.get("by_account"):
+        lines.append("\n<b>🏦 အကောင့်အလိုက် လက်ခံရရှိငွေ (Account Breakdown)</b>")
+        for a in s["by_account"]:
+            mk = a.get("method", "")
+            icon = "💙" if mk == "KBZ" else ("💜" if mk == "Wave" else ("🟡" if mk == "NUG" else "💳"))
+            holder = html.escape(str(a.get("account_name") or ""))
+            num = html.escape(str(a.get("account_number") or "-"))
+            label_acc = f"{holder} ({num})" if holder and holder != "-" else num
+            pend_note = f" [⏳ {a['pending_ks']:,} Ks]" if a.get("pending_ks") else ""
+            lines.append(
+                f"  • {icon} {html.escape(mk)} | {label_acc}: "
+                f"<b>{a.get('confirmed_ks', 0):,} Ks</b> ({a.get('confirmed_count', 0)} ကြိမ်){pend_note}"
+            )
+
     if s.get("by_class"):
         lines.append("\n<b>📚 တန်းအလိုက်</b>")
         for cls, amt in sorted(s["by_class"].items()):
@@ -1183,6 +1197,15 @@ def handle_callback(call: telebot.types.CallbackQuery):
             if "error" in s:
                 lines.append(f"⚠️ <b>{html.escape(s.get('tab_title', ''))}</b>: {html.escape(s['error'])}")
             else:
+                acct_lines = []
+                for a in s.get("by_account", []):
+                    if a.get("confirmed_ks") or a.get("pending_ks"):
+                        mk = a.get("method", "")
+                        holder = html.escape(str(a.get("account_name") or ""))
+                        num = html.escape(str(a.get("account_number") or "-"))
+                        lbl = f"{holder} ({num})" if holder else num
+                        pend = f" | ⏳ {a['pending_ks']:,}" if a.get("pending_ks") else ""
+                        acct_lines.append(f"     ◦ {mk}: {lbl} → <b>{a['confirmed_ks']:,} Ks</b>{pend}")
                 lines.append(
                     f"✅ <b>{html.escape(s.get('tab_title', ''))}</b> "
                     f"({'New' if s.get('created') else 'Updated'})\n"
@@ -1190,7 +1213,8 @@ def handle_callback(call: telebot.types.CallbackQuery):
                     f"   • 💙 KBZ: {s.get('kbz_total_ks', 0):,} Ks | "
                     f"💜 Wave: {s.get('wave_total_ks', 0):,} Ks | "
                     f"🟡 NUG: {s.get('nug_total_ks', 0):,} Ks\n"
-                    f"   • ⏳ Pending: {s.get('pending_count', 0)} ခု"
+                    + ("\n".join(acct_lines) + "\n" if acct_lines else "")
+                    + f"   • ⏳ Pending: {s.get('pending_count', 0)} ခု"
                 )
         for a in annuals:
             if "error" not in a:
@@ -1725,7 +1749,7 @@ def handle_photo(message: telebot.types.Message):
             state.reset(user_id)
             return
 
-        # ── Account verification ───────────────────────────────────────────────
+        # ── Account verification & clean recipient normalization ──────────────
         to_account = extracted.get("to_account", "")
         if not _accounts_match(account_number, extracted):
             _safe_delete(chat_id, processing_msg.message_id)
@@ -1735,6 +1759,7 @@ def handle_photo(message: telebot.types.Message):
             ))
             state.set_step(user_id, "waiting_screenshot")
             return
+        to_account = sheets._normalize_myanmar_phone_display(to_account or account_number)
 
         # ── Upload to Drive ────────────────────────────────────────────────────
         method_prefix = method.lower().replace("pay", "")  # kbz, wave, nug
