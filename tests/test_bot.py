@@ -57,7 +57,11 @@ from lib import cert, messages as MSG, moderation, security, sheets, state, visi
 class FakeWorksheet:
     """In-memory mock of gspread.Worksheet."""
 
-    def __init__(self, title: str, rows: list[list[str]] | None = None):
+    _next_id = 100
+
+    def __init__(self, title: str, rows: list[list[str]] | None = None, sheet_id: int | None = None):
+        FakeWorksheet._next_id += 1
+        self.id = sheet_id or FakeWorksheet._next_id
         self.title = title
         self.rows: list[list[str]] = [list(r) for r in (rows or [])]
         self.col_count: int = max((len(r) for r in self.rows), default=13)
@@ -129,6 +133,19 @@ class FakeSpreadsheet:
         self.tabs: dict[str, FakeWorksheet] = {
             k: FakeWorksheet(k, v) for k, v in (initial or {}).items()
         }
+        self.batch_calls: list[dict] = []
+
+    def worksheets(self) -> list[FakeWorksheet]:
+        return list(self.tabs.values())
+
+    def fetch_sheet_metadata(self) -> dict:
+        return {"sheets": [{"properties": {"sheetId": ws.id, "title": ws.title}, "charts": []} for ws in self.tabs.values()]}
+
+    def batch_update(self, body: dict):
+        self.batch_calls.append(body)
+
+    def del_worksheet(self, ws: FakeWorksheet):
+        self.tabs.pop(ws.title, None)
 
     def worksheet(self, name: str) -> FakeWorksheet:
         if name not in self.tabs:
@@ -1346,6 +1363,62 @@ class TestEndToEndBotFlows(unittest.TestCase):
         call_cls = MagicMock(id="cb_c10", from_user=_make_user(uid, "Mg", "Mg", "mgmg_id"), message=MagicMock(chat=MagicMock(id=uid, type="private"), message_id=91), data="class:Grade 10")
         app.handle_callback(call_cls)
         self.assertEqual(state.get_step(uid), "waiting_method")
+
+    def test_annual_sheet_due_after_dec30_and_charts_dashboard(self):
+        from datetime import datetime
+
+        # 1. Verify exact "after December 30 every year" automation trigger logic
+        dec30 = datetime(2027, 12, 30, 23, 55, tzinfo=sheets._MMT_TZ)
+        dec31 = datetime(2027, 12, 31, 0, 5, tzinfo=sheets._MMT_TZ)
+        self.assertFalse(sheets.is_annual_sheet_due(2027, dec30))
+        self.assertTrue(sheets.is_annual_sheet_due(2027, dec31))
+        self.assertTrue(sheets.is_annual_sheet_due(2026, dec31))
+
+        # On Dec 30 2027, 2027 Annual is NOT created yet; on Dec 31 2027 it IS created automatically!
+        with patch("lib.sheets._mmt_now", return_value=dec30):
+            sheets.sync_due_annual_sheets()
+        self.assertNotIn("2027 Annual", self.fake_ss.tabs)
+
+        with patch("lib.sheets._mmt_now", return_value=dec31):
+            sheets.sync_due_annual_sheets()
+        self.assertIn("2027 Annual", self.fake_ss.tabs)
+
+        # 2. Populate 2026 donations across multiple months & classes and verify 2026 Annual + Charts
+        sheets.append_donation("G9A001", "Grade 9", "KBZ", "50000", "50000", "2026-11-15 10:00:00 AM MMT", "091", "0998", "TXN1", "https://d/n1", "stu1", 7001, status="Confirmed", confirmed_amount="50000", submitted_at="2026-11-15 10:00:00 AM MMT")
+        sheets.append_donation("G10A002", "Grade 10", "Wave", "30000", "30000", "2026-12-21 11:00:00 AM MMT", "092", "0994", "TXD9", "https://d/d9", "stu2", 7002, status="Confirmed", confirmed_amount="30000", submitted_at="2026-12-21 11:00:00 AM MMT")
+
+        self.fake_ss.batch_calls.clear()
+        res_2026 = sheets.sync_annual_sheet(2026)
+        self.assertEqual(res_2026["tab_title"], "2026 Annual")
+        self.assertEqual(res_2026["annual_total_ks"], 80000)
+        self.assertEqual(res_2026["kbz_total_ks"], 50000)
+        self.assertEqual(res_2026["wave_total_ks"], 30000)
+        self.assertEqual(res_2026["by_class"], {"Grade 9": 50000, "Grade 10": 30000})
+
+        ann_rows = self.fake_ss.worksheet("2026 Annual").rows
+        self.assertEqual(ann_rows[12][0], "January")
+        self.assertEqual(ann_rows[22][:3], ["November", "50000", "50000"])
+        self.assertEqual(ann_rows[23][:4], ["December", "30000", "0", "30000"])
+        self.assertEqual(ann_rows[24][0], "ANNUAL TOTAL")
+
+        # Verify batch_update emitted hideGridlines, Roboto font, and all 3 embedded chart specs with valid axis rules
+        all_reqs = [req for call in self.fake_ss.batch_calls for req in call.get("requests", [])]
+        add_charts = [r["addChart"]["chart"]["spec"] for r in all_reqs if "addChart" in r]
+        self.assertEqual(len(add_charts), 3)
+        self.assertTrue(any("pieChart" in s for s in add_charts))
+        col_charts = [s["basicChart"] for s in add_charts if "basicChart" in s and s["basicChart"]["chartType"] == "COLUMN"]
+        bar_charts = [s["basicChart"] for s in add_charts if "basicChart" in s and s["basicChart"]["chartType"] == "BAR"]
+        self.assertEqual(col_charts[0]["stackedType"], "STACKED")
+        self.assertEqual(col_charts[0]["series"][0]["targetAxis"], "LEFT_AXIS")
+        self.assertEqual(bar_charts[0]["series"][0]["targetAxis"], "BOTTOM_AXIS")
+
+        # 3. Admin callback adm_annual displays full Annual summary
+        admin_uid = 999001
+        cb = MagicMock(id="cb_ann", from_user=_make_user(admin_uid, "Sayar", "Khant", "admin"), message=MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=950), data="adm_annual")
+        app.handle_callback(cb)
+        msg_text = app.bot.edit_message_text.call_args[0][0]
+        self.assertIn("2026 Annual", msg_text)
+        self.assertIn("80,000 Ks", msg_text)
 
 
 if __name__ == "__main__":

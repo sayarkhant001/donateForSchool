@@ -332,7 +332,8 @@ def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
         telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
     )
     kb.add(
-        telebot.types.InlineKeyboardButton("📆 Sheets အားလုံး Sync & Decorate", callback_data="adm_sync_month"),
+        telebot.types.InlineKeyboardButton("📆 Sheets & Charts Sync", callback_data="adm_sync_month"),
+        telebot.types.InlineKeyboardButton(f"🏆 {sheets.annual_tab_name()}", callback_data="adm_annual"),
     )
     return text, kb
 
@@ -1140,13 +1141,41 @@ def handle_callback(call: telebot.types.CallbackQuery):
         )
         return
 
+    if data == "adm_annual":
+        if not security.is_admin(user_id):
+            return
+        res = sheets.sync_annual_sheet()
+        if "error" in res:
+            text = f"⚠️ Annual Sheet error: <code>{html.escape(res['error'])}</code>"
+        else:
+            cls_lines = [
+                f"  • {html.escape(cls)}: <b>{amt:,} Ks</b>"
+                for cls, amt in sorted(res.get("by_class", {}).items(), key=lambda x: (-x[1], x[0]))
+            ]
+            text = (
+                f"🏆 <b>{html.escape(res['tab_title'])} Summary & Charts Synced</b>\n"
+                "─────────────────────\n"
+                f"💰 Annual Confirmed Total: <b>{res['annual_total_ks']:,} Ks</b> ({res['confirmed_count']} ခု)\n"
+                f"💙 KBZPay: {res['kbz_total_ks']:,} Ks\n"
+                f"💜 WavePay: {res['wave_total_ks']:,} Ks\n"
+                f"🟡 NUGPay: {res['nug_total_ks']:,} Ks\n"
+                f"⏳ Pending: {res['pending_ks']:,} Ks | ❌ Rejected: {res['rejected_count']} ခု\n"
+                + ("\n<b>🎓 တန်းအလိုက်</b>\n" + "\n".join(cls_lines) if cls_lines else "")
+                + "\n\n📊 Google Sheets ထဲတွင် Donut, Stacked Column နှင့် Class Bar Chart ၃ ခုပါ ထည့်သွင်းပြီးပါပြီ (နှစ်စဉ် Dec 30 ကျော်တိုင်း အလိုအလျောက် ထုတ်ပေးပါသည်)။"
+            )
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
     if data == "adm_sync_month":
         if not security.is_admin(user_id):
             return
         decorated_tabs = sheets.decorate_all_sheets()
         synced = sheets.sync_all_monthly_sheets()
+        annuals = sheets.sync_due_annual_sheets()
         lines = [
-            "📆 <b>Google Sheets အားလုံး Decorate & Sync ပြီးပါပြီ</b>",
+            "📆 <b>Google Sheets & Charts အားလုံး Decorate & Sync ပြီးပါပြီ</b>",
             f"✨ Tabs ({len(decorated_tabs)}): <code>{html.escape(', '.join(decorated_tabs))}</code>",
             "─────────────────────",
         ]
@@ -1162,6 +1191,11 @@ def handle_callback(call: telebot.types.CallbackQuery):
                     f"💜 Wave: {s.get('wave_total_ks', 0):,} Ks | "
                     f"🟡 NUG: {s.get('nug_total_ks', 0):,} Ks\n"
                     f"   • ⏳ Pending: {s.get('pending_count', 0)} ခု"
+                )
+        for a in annuals:
+            if "error" not in a:
+                lines.append(
+                    f"🏆 <b>{html.escape(a['tab_title'])}</b>: <b>{a['annual_total_ks']:,} Ks</b> ({a['confirmed_count']} ခု)"
                 )
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
@@ -1874,10 +1908,12 @@ class handler(BaseHTTPRequestHandler):
             try:
                 sheets.setup_sheets()
                 monthly_results = sheets.sync_all_monthly_sheets()
+                annual_results = sheets.sync_due_annual_sheets()
                 self._send(200, json.dumps({
                     "ok": True,
                     "current_month_tab": sheets.month_tab_name(),
                     "synced_months": monthly_results,
+                    "synced_annuals": annual_results,
                 }, ensure_ascii=False))
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e)}))

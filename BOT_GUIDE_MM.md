@@ -103,23 +103,23 @@ Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အ�
 - **📂 Group / Channel များ** — စာရင်းသွင်းထားသော Chat များ၏ Category ပြောင်းမည် / စာရင်းမှ ဖယ်မည်
 - **➕ Group / Channel ထည့်မည်** — 1-Tap ဖြင့် Group/Channel ထဲ ထည့်မည်
 - **📜 စည်းကမ်းမှတ်တမ်း** — နောက်ဆုံး ဖျက်သိမ်း/Mute မှတ်တမ်း ၁၀ ခု
-- **📆 YYYY Month Sync** — လစဉ် Google Sheet Tab နှင့် စာရင်းချုပ် (Monthly / KBZPay / WavePay / NUGPay Totals) ကို ချက်ချင်း Sync စစ်ဆေးရန်
+- **📆 Sheets & Charts Sync** — Google Sheet Tab အားလုံးကို Theme၊ Formula နှင့် Graph/Chart များဖြင့် Sync စစ်ဆေးရန်
+- **🏆 YYYY Annual** — နှစ်ချုပ် Annual Report Sheet နှင့် Charts ၃ ခု ကြည့်ရှု/Sync လုပ်ရန်
 - *(Group ထဲတွင် Mute ဖြုတ်လိုပါက User ၏ စာကို Reply ပြန်၍ `/unmute` ပို့နိုင်သည်)*
 
 ---
 
-## ၈။ Google Sheets Tab များနှင့် လစဉ် အလိုအလျောက် စနစ်
+## ၈။ Google Sheets Tab များ၊ Charts နှင့် နှစ်စဉ်/လစဉ် အလိုအလျောက် စနစ်
 
-1. **`Donations` (Master Start-to-End ၁၈ ကော်လံ A–R):** `Submitted At`, `Student ID`, `Class`, `Payment Method`, `Entered Amount (Ks)`, `SS Amount (Ks)`, `Transaction Date & Time`, `From Account`, `To Account`, `Transaction ID`, `Screenshot Link`, `Submitted By`, `Telegram User ID`, `Amount Match`, `Status`, `Confirmed Amount (Ks)`, `Confirmed By`, `Confirmed At`
-2. **`Admins` (Admin Users Data):** `Admin User ID`, `Full Name`, `Username`, `Role`, `Status`, `Added At`, `Added By`, `Notes` (ဤ Tab ထဲတွင် Active Admin အသစ် ထပ်ထည့်နိုင်သည်)
+1. **`Donations` (Master Start-to-End ၁၈ ကော်လံ A–R):** KPI Summary Block + Payment Method Donut Chart & Bar Chart + Method/Status Color Pills များဖြင့် အလှဆင်ထားသည်။
+2. **`Admins` (Admin Users Data):** `Admin User ID`, `Full Name`, `Username`, `Role`, `Status`, `Added At`, `Added By`, `Notes`
 3. **လစဉ် Sheet များ (`YYYY Month`, ဥပမာ `2026 December`, `2027 January`):**
-   - **Monthly Summary (Rows 1–8):** `Monthly Total (Confirmed)`, `KBZPay Total (Confirmed)`, `WavePay Total (Confirmed)`, `NUGPay Total (Confirmed)`, `Pending Verification`, `Rejected` တို့ကို Google Sheets `SUMIFS` / `COUNTIF` Formula များဖြင့် အလိုအလျောက် တွက်ချက်ပြသပေးသည်။
-   - **လစဉ် အလိုအလျောက် ဖန်တီးခြင်း (Automation):** Vercel Cron (`/api/cron` — နေ့စဉ် `00:00 MMT`) နှင့် လှူဒါန်းမှု အသစ်ဝင်/အတည်ပြုတိုင်း `ensure_current_month_sheet()` မှ လသစ်ရောက်သည်နှင့် Tab အသစ် (ဥပမာ `2027 January`) ကို အလိုအလျောက် ဖန်တီးပြီး ဒေတာနှင့် Summary Formula များကို ထည့်သွင်းပေးပါသည်။
-4. **`Payment Accounts`:** `Class`, `KBZ Name`, `KBZ Number`, `Wave Name`, `Wave Number`, `NUG Name`, `NUG Number`, `Active`
-5. **`Settings`:** `Key`, `Value`
-6. **`Users`:** `User ID`, `Username`, `First Seen`
-7. **`Monitored Chats`:** `Chat ID`, `Title`, `Type`, `Status`, `Updated At`, `Category`
-8. **`Moderation Logs`:** စည်းကမ်းချိုးဖောက်မှု မှတ်တမ်းများ
+   - **Monthly Summary (Rows 1–8) + Charts ၂ ခု:** `Monthly Total`, `KBZPay Total`, `WavePay Total`, `NUGPay Total`, `Pending Verification`, `Rejected` Formula များနှင့် Donut + Bar Chart များ အလိုအလျောက် ပါဝင်သည်။
+   - **လစဉ် အလိုအလျောက် ဖန်တီးခြင်း (Automation):** Vercel Cron (`/api/cron` — နေ့စဉ် `00:00 MMT`) နှင့် `ensure_current_month_sheet()` မှ လသစ်ရောက်သည်နှင့် Tab အသစ် အလိုအလျောက် ဖန်တီးပေးသည်။
+4. **နှစ်စဉ် Annual Report Sheet (`YYYY Annual`, ဥပမာ `2026 Annual`):**
+   - **နှစ်စဉ် December 30 ကျော်တိုင်း (Dec 31 00:00 MMT မှစ၍) အလိုအလျောက် ဖန်တီးပေးသည်!**
+   - ၁၂ လစာ (`January–December`) Breakdown ဇယား၊ တန်းအလိုက် (`Class/Grade`) ဇယားနှင့် **Chart ၃ ခု** (Payment Method Share Donut Chart, 12-Month Stacked Column Chart, Class/Grade Bar Chart) ပါဝင်သည်။
+5. **`Payment Accounts` / `Users` / `Monitored Chats` / `Moderation Logs` / `Settings`:** Dashboard Banner + KPI Summary Formula များ + Gridlines ပိတ်ထားသော Clean Card Design + Charts များဖြင့် စနစ်တကျ အလှဆင်ထားသည်။
 
 ---
 

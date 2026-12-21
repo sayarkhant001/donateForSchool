@@ -979,28 +979,195 @@ def _compute_monthly_summary_from_records(records: list[dict]) -> dict:
 
 
 _THEME_EMERALD = {
-    "banner_bg": {"red": 0.11, "green": 0.26, "blue": 0.20},
-    "subhdr_bg": {"red": 0.85, "green": 0.94, "blue": 0.88},
-    "kpi_bg": {"red": 0.92, "green": 0.97, "blue": 0.93},
-    "tblhdr_bg": {"red": 0.13, "green": 0.35, "blue": 0.53},
-    "tab_color": {"red": 0.16, "green": 0.50, "blue": 0.35},
+    "banner_bg": {"red": 0.06, "green": 0.24, "blue": 0.18},
+    "subhdr_bg": {"red": 0.85, "green": 0.94, "blue": 0.89},
+    "kpi_bg": {"red": 0.92, "green": 0.98, "blue": 0.94},
+    "tblhdr_bg": {"red": 0.12, "green": 0.29, "blue": 0.42},
+    "tab_color": {"red": 0.14, "green": 0.52, "blue": 0.36},
 }
 
 _THEME_TEAL = {
-    "banner_bg": {"red": 0.09, "green": 0.31, "blue": 0.39},
+    "banner_bg": {"red": 0.07, "green": 0.28, "blue": 0.36},
     "subhdr_bg": {"red": 0.84, "green": 0.93, "blue": 0.96},
-    "kpi_bg": {"red": 0.92, "green": 0.97, "blue": 0.99},
-    "tblhdr_bg": {"red": 0.12, "green": 0.34, "blue": 0.49},
-    "tab_color": {"red": 0.14, "green": 0.48, "blue": 0.58},
+    "kpi_bg": {"red": 0.93, "green": 0.97, "blue": 0.99},
+    "tblhdr_bg": {"red": 0.11, "green": 0.32, "blue": 0.47},
+    "tab_color": {"red": 0.12, "green": 0.50, "blue": 0.60},
 }
 
 _THEME_NAVY = {
-    "banner_bg": {"red": 0.13, "green": 0.22, "blue": 0.38},
-    "subhdr_bg": {"red": 0.86, "green": 0.90, "blue": 0.97},
-    "kpi_bg": {"red": 0.93, "green": 0.95, "blue": 0.99},
-    "tblhdr_bg": {"red": 0.18, "green": 0.30, "blue": 0.52},
-    "tab_color": {"red": 0.22, "green": 0.36, "blue": 0.62},
+    "banner_bg": {"red": 0.10, "green": 0.17, "blue": 0.31},
+    "subhdr_bg": {"red": 0.86, "green": 0.91, "blue": 0.97},
+    "kpi_bg": {"red": 0.94, "green": 0.96, "blue": 1.0},
+    "tblhdr_bg": {"red": 0.16, "green": 0.28, "blue": 0.48},
+    "tab_color": {"red": 0.20, "green": 0.35, "blue": 0.60},
 }
+
+_THEME_GOLD_EXEC = {
+    "banner_bg": {"red": 0.08, "green": 0.22, "blue": 0.19},
+    "subhdr_bg": {"red": 0.99, "green": 0.95, "blue": 0.80},
+    "kpi_bg": {"red": 0.93, "green": 0.98, "blue": 0.95},
+    "tblhdr_bg": {"red": 0.11, "green": 0.25, "blue": 0.38},
+    "tab_color": {"red": 0.83, "green": 0.63, "blue": 0.09},
+}
+
+
+def _existing_chart_delete_requests(ss: gspread.Spreadsheet, sheet_id: int) -> list[dict]:
+    """Build deleteEmbeddedObject requests for all existing charts on `sheet_id`."""
+    try:
+        meta = ss.fetch_sheet_metadata()
+        reqs = []
+        for s in meta.get("sheets", []):
+            props = s.get("properties", {})
+            if props.get("sheetId") == sheet_id:
+                for ch in s.get("charts", []):
+                    cid = ch.get("chartId")
+                    if cid is not None:
+                        reqs.append({"deleteEmbeddedObject": {"objectId": cid}})
+        return reqs
+    except Exception:
+        return []
+
+
+def _pie_chart_req(
+    sheet_id: int,
+    title: str,
+    domain_row_start: int,
+    domain_row_end: int,
+    domain_col: int,
+    series_col: int,
+    anchor_row: int,
+    anchor_col: int,
+    width: int = 385,
+    height: int = 222,
+) -> dict:
+    return {
+        "addChart": {
+            "chart": {
+                "spec": {
+                    "title": title,
+                    "titleTextFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto"},
+                    "backgroundColor": {"red": 0.99, "green": 0.995, "blue": 0.995},
+                    "pieChart": {
+                        "legendPosition": "RIGHT_LEGEND",
+                        "pieHole": 0.45,
+                        "domain": {
+                            "sourceRange": {
+                                "sources": [{
+                                    "sheetId": sheet_id,
+                                    "startRowIndex": domain_row_start,
+                                    "endRowIndex": domain_row_end,
+                                    "startColumnIndex": domain_col,
+                                    "endColumnIndex": domain_col + 1,
+                                }]
+                            }
+                        },
+                        "series": {
+                            "sourceRange": {
+                                "sources": [{
+                                    "sheetId": sheet_id,
+                                    "startRowIndex": domain_row_start,
+                                    "endRowIndex": domain_row_end,
+                                    "startColumnIndex": series_col,
+                                    "endColumnIndex": series_col + 1,
+                                }]
+                            }
+                        },
+                    },
+                },
+                "position": {
+                    "overlayPosition": {
+                        "anchorCell": {"sheetId": sheet_id, "rowIndex": anchor_row, "columnIndex": anchor_col},
+                        "offsetXPixels": 8,
+                        "offsetYPixels": 4,
+                        "widthPixels": width,
+                        "heightPixels": height,
+                    }
+                },
+            }
+        }
+    }
+
+
+def _basic_chart_req(
+    sheet_id: int,
+    title: str,
+    chart_type: str,
+    row_start: int,
+    row_end: int,
+    domain_col: int,
+    series_specs: list[tuple[int, dict]],
+    anchor_row: int,
+    anchor_col: int,
+    width: int = 460,
+    height: int = 240,
+    header_count: int = 0,
+    stacked_type: str = "NOT_STACKED",
+) -> dict:
+    # In Google Sheets API: BAR plots series along BOTTOM_AXIS; COLUMN plots series along LEFT_AXIS.
+    is_bar = chart_type.upper() == "BAR"
+    domain_axis_pos = "LEFT_AXIS" if is_bar else "BOTTOM_AXIS"
+    series_axis_pos = "BOTTOM_AXIS" if is_bar else "LEFT_AXIS"
+    return {
+        "addChart": {
+            "chart": {
+                "spec": {
+                    "title": title,
+                    "titleTextFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto"},
+                    "backgroundColor": {"red": 0.99, "green": 0.995, "blue": 0.995},
+                    "basicChart": {
+                        "chartType": chart_type.upper(),
+                        "legendPosition": "BOTTOM_LEGEND" if len(series_specs) > 1 else "NO_LEGEND",
+                        "headerCount": header_count,
+                        "stackedType": stacked_type,
+                        "axis": [
+                            {"position": domain_axis_pos},
+                            {"position": series_axis_pos},
+                        ],
+                        "domains": [{
+                            "domain": {
+                                "sourceRange": {
+                                    "sources": [{
+                                        "sheetId": sheet_id,
+                                        "startRowIndex": row_start,
+                                        "endRowIndex": row_end,
+                                        "startColumnIndex": domain_col,
+                                        "endColumnIndex": domain_col + 1,
+                                    }]
+                                }
+                            }
+                        }],
+                        "series": [
+                            {
+                                "series": {
+                                    "sourceRange": {
+                                        "sources": [{
+                                            "sheetId": sheet_id,
+                                            "startRowIndex": row_start,
+                                            "endRowIndex": row_end,
+                                            "startColumnIndex": s_col,
+                                            "endColumnIndex": s_col + 1,
+                                        }]
+                                    }
+                                },
+                                "targetAxis": series_axis_pos,
+                                "colorStyle": {"rgbColor": rgb},
+                            }
+                            for s_col, rgb in series_specs
+                        ],
+                    },
+                },
+                "position": {
+                    "overlayPosition": {
+                        "anchorCell": {"sheetId": sheet_id, "rowIndex": anchor_row, "columnIndex": anchor_col},
+                        "offsetXPixels": 8,
+                        "offsetYPixels": 4,
+                        "widthPixels": width,
+                        "heightPixels": height,
+                    }
+                },
+            }
+        }
+    }
 
 
 def _apply_sheet_theme(
@@ -1012,54 +1179,98 @@ def _apply_sheet_theme(
     data_rows: list[list[str]],
     theme: dict = _THEME_EMERALD,
     status_col_idx: int | None = None,
+    method_col_idx: int | None = None,
     currency_cols: tuple[int, ...] = (),
     plain_text_cols: tuple[int, ...] = (),
+    chart_builders: list | None = None,
 ):
-    """Apply consistent monthly-report styling, borders, KPI formatting, zebra striping, and auto widths."""
+    """Apply rich dashboard styling: hidden gridlines, Roboto font, card borders, badges, column widths, and charts."""
     sheet_id = getattr(ws, "id", None)
     if sheet_id is None or not hasattr(ss, "batch_update"):
         return
 
     banner_cols = max(num_cols, 5)
     summary_end_row = 2 + summary_count  # 1-based inclusive
-    border_thin = {"style": "SOLID", "color": {"red": 0.80, "green": 0.86, "blue": 0.84}}
+    border_soft = {"style": "SOLID", "color": {"red": 0.82, "green": 0.87, "blue": 0.86}}
+    border_card = {"style": "SOLID_MEDIUM", "color": theme["banner_bg"]}
     table_end_row = header_row_num + max(len(data_rows), 1)
+    spacer_row_idx = header_row_num - 2  # 0-based index of blank spacer row
 
     try:
-        requests = [
+        requests = _existing_chart_delete_requests(ss, sheet_id)
+        requests.extend([
             {
                 "updateSheetProperties": {
                     "properties": {
                         "sheetId": sheet_id,
                         "tabColor": theme["tab_color"],
-                        "gridProperties": {"frozenRowCount": header_row_num},
+                        "gridProperties": {
+                            "frozenRowCount": header_row_num,
+                            "hideGridlines": True,
+                        },
                     },
-                    "fields": "tabColor,gridProperties.frozenRowCount",
+                    "fields": "tabColor,gridProperties.frozenRowCount,gridProperties.hideGridlines",
                 }
             },
-            # Row heights
+            # Global clean typography across active sheet area
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": table_end_row + 10, "startColumnIndex": 0, "endColumnIndex": max(banner_cols, 12)},
+                    "cell": {"userEnteredFormat": {"textFormat": {"fontFamily": "Roboto", "fontSize": 10}}},
+                    "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                }
+            },
+            # Comfortable row heights (Rows 1..9 sum to ~232px so side charts fit cleanly above Table Header!)
             {
                 "updateDimensionProperties": {
                     "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
-                    "properties": {"pixelSize": 34},
+                    "properties": {"pixelSize": 40},
+                    "fields": "pixelSize",
+                }
+            },
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 1, "endIndex": 2},
+                    "properties": {"pixelSize": 28},
+                    "fields": "pixelSize",
+                }
+            },
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 2, "endIndex": max(summary_end_row, 3)},
+                    "properties": {"pixelSize": 25},
+                    "fields": "pixelSize",
+                }
+            },
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": max(spacer_row_idx, 2), "endIndex": header_row_num - 1},
+                    "properties": {"pixelSize": 14},
                     "fields": "pixelSize",
                 }
             },
             {
                 "updateDimensionProperties": {
                     "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": header_row_num - 1, "endIndex": header_row_num},
-                    "properties": {"pixelSize": 30},
+                    "properties": {"pixelSize": 32},
                     "fields": "pixelSize",
                 }
             },
-            # Row 1: Banner
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": header_row_num, "endIndex": table_end_row},
+                    "properties": {"pixelSize": 26},
+                    "fields": "pixelSize",
+                }
+            },
+            # Row 1: Hero Title Banner
             {
                 "repeatCell": {
                     "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": banner_cols},
                     "cell": {
                         "userEnteredFormat": {
                             "backgroundColor": theme["banner_bg"],
-                            "textFormat": {"bold": True, "fontSize": 12, "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
+                            "textFormat": {"bold": True, "fontSize": 13, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
                             "verticalAlignment": "MIDDLE",
                         }
                     },
@@ -1069,27 +1280,27 @@ def _apply_sheet_theme(
             # Row 2: Summary Sub-Header
             {
                 "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": banner_cols},
+                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 5},
                     "cell": {
                         "userEnteredFormat": {
                             "backgroundColor": theme["subhdr_bg"],
-                            "textFormat": {"bold": True, "fontSize": 10, "foregroundColor": {"red": 0.10, "green": 0.16, "blue": 0.13}},
+                            "textFormat": {"bold": True, "fontSize": 10, "fontFamily": "Roboto", "foregroundColor": {"red": 0.08, "green": 0.16, "blue": 0.13}},
                             "verticalAlignment": "MIDDLE",
                         }
                     },
                     "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
                 }
             },
-            # Summary Block Borders & Numbers
+            # KPI Card Borders
             {
                 "updateBorders": {
                     "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": summary_end_row, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "top": border_thin,
-                    "bottom": border_thin,
-                    "left": border_thin,
-                    "right": border_thin,
-                    "innerHorizontal": border_thin,
-                    "innerVertical": border_thin,
+                    "top": border_card,
+                    "bottom": border_card,
+                    "left": border_card,
+                    "right": border_card,
+                    "innerHorizontal": border_soft,
+                    "innerVertical": border_soft,
                 }
             },
             # Table Header Row
@@ -1099,7 +1310,7 @@ def _apply_sheet_theme(
                     "cell": {
                         "userEnteredFormat": {
                             "backgroundColor": theme["tblhdr_bg"],
-                            "textFormat": {"bold": True, "fontSize": 10, "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
+                            "textFormat": {"bold": True, "fontSize": 10, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
                             "verticalAlignment": "MIDDLE",
                             "horizontalAlignment": "LEFT",
                         }
@@ -1107,41 +1318,44 @@ def _apply_sheet_theme(
                     "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment,horizontalAlignment)",
                 }
             },
-            # Table Data Grid Borders
+            # Table Data Grid Card Borders
             {
                 "updateBorders": {
                     "range": {"sheetId": sheet_id, "startRowIndex": header_row_num - 1, "endRowIndex": table_end_row, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "top": border_thin,
-                    "bottom": border_thin,
-                    "left": border_thin,
-                    "right": border_thin,
-                    "innerHorizontal": border_thin,
-                    "innerVertical": border_thin,
+                    "top": border_card,
+                    "bottom": border_card,
+                    "left": border_card,
+                    "right": border_card,
+                    "innerHorizontal": border_soft,
+                    "innerVertical": border_soft,
                 }
             },
-        ]
+        ])
 
         if summary_count >= 1:
-            # Highlight first KPI row (Row 3)
-            requests.append({
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 3, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["kpi_bg"],
-                            "textFormat": {"bold": True},
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat)",
-                }
-            })
+            # KPI Zebra + Highlight primary KPI Row 3
+            for k_idx in range(2, summary_end_row):
+                bg = theme["kpi_bg"] if k_idx == 2 else ({"red": 0.975, "green": 0.988, "blue": 0.982} if k_idx % 2 == 0 else {"red": 1, "green": 1, "blue": 1})
+                requests.append({
+                    "repeatCell": {
+                        "range": {"sheetId": sheet_id, "startRowIndex": k_idx, "endRowIndex": k_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": bg,
+                                "textFormat": {"bold": (k_idx == 2), "fontFamily": "Roboto"},
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                })
             # Number format for summary values & counts (cols B & D)
             for sc in (1, 3):
                 requests.append({
                     "repeatCell": {
                         "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": summary_end_row, "startColumnIndex": sc, "endColumnIndex": sc + 1},
-                        "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}}},
-                        "fields": "userEnteredFormat.numberFormat",
+                        "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
                     }
                 })
 
@@ -1167,10 +1381,10 @@ def _apply_sheet_theme(
                     }
                 })
 
-        # Zebra rows + Status badge highlighting
+        # Zebra rows + Method & Status pill badges
         for offset, row_vals in enumerate(data_rows):
             r_idx = header_row_num + offset
-            bg = {"red": 0.965, "green": 0.980, "blue": 0.992} if offset % 2 == 1 else {"red": 1.0, "green": 1.0, "blue": 1.0}
+            bg = {"red": 0.968, "green": 0.984, "blue": 0.996} if offset % 2 == 1 else {"red": 1.0, "green": 1.0, "blue": 1.0}
             requests.append({
                 "repeatCell": {
                     "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": 0, "endColumnIndex": num_cols},
@@ -1178,6 +1392,29 @@ def _apply_sheet_theme(
                     "fields": "userEnteredFormat(backgroundColor,verticalAlignment)",
                 }
             })
+            if method_col_idx is not None and method_col_idx < num_cols:
+                m_val = str(row_vals[method_col_idx] if method_col_idx < len(row_vals) else "").strip().upper()
+                m_badge = None
+                if "KBZ" in m_val:
+                    m_badge = ({"red": 0.86, "green": 0.92, "blue": 0.996}, {"red": 0.12, "green": 0.25, "blue": 0.69})
+                elif "WAVE" in m_val:
+                    m_badge = ({"red": 0.95, "green": 0.91, "blue": 1.0}, {"red": 0.42, "green": 0.13, "blue": 0.66})
+                elif "NUG" in m_val:
+                    m_badge = ({"red": 0.996, "green": 0.95, "blue": 0.78}, {"red": 0.57, "green": 0.25, "blue": 0.05})
+                if m_badge:
+                    requests.append({
+                        "repeatCell": {
+                            "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": method_col_idx, "endColumnIndex": method_col_idx + 1},
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": m_badge[0],
+                                    "textFormat": {"bold": True, "foregroundColor": m_badge[1]},
+                                    "horizontalAlignment": "CENTER",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                        }
+                    })
             if status_col_idx is not None and status_col_idx < num_cols:
                 st_val = str(row_vals[status_col_idx] if status_col_idx < len(row_vals) else "").strip().lower()
                 badge_style = None
@@ -1202,12 +1439,16 @@ def _apply_sheet_theme(
                         }
                     })
 
-        # Auto-resize all visible columns cleanly
+        # Auto-resize visible columns cleanly
         requests.append({
             "autoResizeDimensions": {
                 "dimensions": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": max(num_cols, 5)}
             }
         })
+        if chart_builders:
+            for fn in chart_builders:
+                requests.append(fn(sheet_id))
+
         ss.batch_update({"requests": requests})
     except Exception as e:
         print(f"[sheets] _apply_sheet_theme({ws.title}) skipped: {e}")
@@ -1222,11 +1463,13 @@ def _write_decorated_tab(
     data_rows: list[list[str]],
     theme: dict = _THEME_EMERALD,
     status_col_idx: int | None = None,
+    method_col_idx: int | None = None,
     currency_cols: tuple[int, ...] = (),
     plain_text_cols: tuple[int, ...] = (),
+    chart_builders: list | None = None,
     min_rows: int = 200,
 ) -> tuple[bool, gspread.Worksheet]:
-    """Rewrite a worksheet cleanly using unified Banner + KPI Summary + Styled Header + Data layout."""
+    """Rewrite a worksheet cleanly using unified Banner + KPI Summary + Styled Header + Data layout + Charts."""
     now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
     num_cols = max(len(headers), 5)
     grid: list[list[str]] = [
@@ -1242,11 +1485,11 @@ def _write_decorated_tab(
     try:
         ws = ss.worksheet(tab_title)
     except gspread.WorksheetNotFound:
-        ws = ss.add_worksheet(title=tab_title, rows=max(min_rows, len(grid) + 50), cols=num_cols)
+        ws = ss.add_worksheet(title=tab_title, rows=max(min_rows, len(grid) + 50), cols=max(num_cols, 16))
         created = True
 
-    if getattr(ws, "col_count", num_cols) < num_cols:
-        ws.add_cols(num_cols - ws.col_count)
+    if getattr(ws, "col_count", num_cols) < max(num_cols, 16 if chart_builders else num_cols):
+        ws.add_cols(max(num_cols, 16 if chart_builders else num_cols) - ws.col_count)
 
     # Set plain-text number format first on phone columns so leading 0s survive USER_ENTERED
     sheet_id = getattr(ws, "id", None)
@@ -1285,10 +1528,43 @@ def _write_decorated_tab(
         data_rows=data_rows,
         theme=theme,
         status_col_idx=status_col_idx,
+        method_col_idx=method_col_idx,
         currency_cols=currency_cols,
         plain_text_cols=plain_text_cols,
+        chart_builders=chart_builders,
     )
     return created, ws
+
+
+def _donation_chart_builders(title_prefix: str) -> list:
+    return [
+        lambda sid: _pie_chart_req(
+            sheet_id=sid,
+            title=f"{title_prefix} — Payment Method Share",
+            domain_row_start=3,
+            domain_row_end=6,
+            domain_col=0,
+            series_col=1,
+            anchor_row=0,
+            anchor_col=6,
+            width=385,
+            height=222,
+        ),
+        lambda sid: _basic_chart_req(
+            sheet_id=sid,
+            title=f"{title_prefix} — Method & Pending (Ks)",
+            chart_type="BAR",
+            row_start=3,
+            row_end=7,
+            domain_col=0,
+            series_specs=[(1, {"red": 0.14, "green": 0.52, "blue": 0.36})],
+            anchor_row=0,
+            anchor_col=11,
+            width=410,
+            height=222,
+            header_count=0,
+        ),
+    ]
 
 
 def _donation_summary_rows(start_row: int = 11) -> list[list[str]]:
@@ -1334,13 +1610,21 @@ def decorate_all_sheets() -> list[str]:
         "📊 All-Time Donation Ledger — Donations (Start to End)",
         _donation_summary_rows(11),
         _DONATIONS_HEADERS, don_data,
-        theme=_THEME_EMERALD, status_col_idx=14, currency_cols=(4, 5, 15), plain_text_cols=(7, 8, 9), min_rows=1000,
+        theme=_THEME_EMERALD, status_col_idx=14, method_col_idx=3,
+        currency_cols=(4, 5, 15), plain_text_cols=(7, 8, 9),
+        chart_builders=_donation_chart_builders("All-Time"),
+        min_rows=1000,
     )
     _donations_header_checked = True
     decorated.append(_DONATIONS_SHEET)
 
     # 2. All Monthly Tabs ("YYYY Month")
     for res in sync_all_monthly_sheets():
+        if "tab_title" in res:
+            decorated.append(res["tab_title"])
+
+    # 2b. Annual Sheets (auto after Dec 30 every year, or sync already-created Annual tabs)
+    for res in sync_due_annual_sheets():
         if "tab_title" in res:
             decorated.append(res["tab_title"])
 
@@ -1382,6 +1666,22 @@ def decorate_all_sheets() -> list[str]:
         ],
         _ACCOUNTS_HEADERS, acc_data,
         theme=_THEME_NAVY, status_col_idx=7, plain_text_cols=(2, 4, 6),
+        chart_builders=[
+            lambda sid: _basic_chart_req(
+                sheet_id=sid,
+                title="Payment Methods Coverage by Class",
+                chart_type="COLUMN",
+                row_start=3,
+                row_end=6,
+                domain_col=0,
+                series_specs=[(1, {"red": 0.20, "green": 0.35, "blue": 0.60})],
+                anchor_row=0,
+                anchor_col=6,
+                width=380,
+                height=190,
+                header_count=0,
+            )
+        ],
     )
     decorated.append(_ACCOUNTS_SHEET)
 
@@ -1416,6 +1716,20 @@ def decorate_all_sheets() -> list[str]:
         ],
         _CHATS_HEADERS, ch_data,
         theme=_THEME_NAVY, status_col_idx=3, plain_text_cols=(0,),
+        chart_builders=[
+            lambda sid: _pie_chart_req(
+                sheet_id=sid,
+                title="Protected Chats by Category",
+                domain_row_start=3,
+                domain_row_end=6,
+                domain_col=0,
+                series_col=1,
+                anchor_row=0,
+                anchor_col=6,
+                width=380,
+                height=190,
+            )
+        ],
     )
     decorated.append(_CHATS_SHEET)
 
@@ -1450,6 +1764,22 @@ def decorate_all_sheets() -> list[str]:
         ],
         _MOD_LOGS_HEADERS, ml_data,
         theme=_THEME_NAVY, plain_text_cols=(1, 3),
+        chart_builders=[
+            lambda sid: _basic_chart_req(
+                sheet_id=sid,
+                title="Safety Interventions by Category",
+                chart_type="BAR",
+                row_start=3,
+                row_end=6,
+                domain_col=0,
+                series_specs=[(1, {"red": 0.78, "green": 0.22, "blue": 0.22})],
+                anchor_row=0,
+                anchor_col=6,
+                width=380,
+                height=190,
+                header_count=0,
+            )
+        ],
     )
     decorated.append(_MOD_LOGS_SHEET)
 
@@ -1477,7 +1807,7 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
     Create/update the monthly worksheet (e.g. '2026 December') with:
       - Monthly Total, KBZPay Total, WavePay Total, NUGPay Total (live formulas + counts)
       - Pending & Rejected summary rows
-      - Unified decorated header & zebra styling
+      - Unified decorated header, pills, zebra styling & embedded charts
       - All donation rows belonging to that year/month
     """
     now = _mmt_now()
@@ -1514,8 +1844,10 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
             data_rows=month_data_rows,
             theme=_THEME_EMERALD,
             status_col_idx=14,
+            method_col_idx=3,
             currency_cols=(4, 5, 15),
             plain_text_cols=(7, 8, 9),
+            chart_builders=_donation_chart_builders(tab_title),
             min_rows=200,
         )
         _ensured_month_tabs.add(tab_title)
@@ -1525,6 +1857,524 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
     except Exception as e:
         print(f"[sheets] sync_month_sheet({tab_title}) failed: {e}")
         return {"tab_title": tab_title, "month": prefix, "error": str(e)}
+
+
+# ─── Annual Sheet & Yearly Rollover After December 30 ("2026 Annual") ─────────
+
+_MONTH_NAMES_LONG = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+
+def annual_tab_name(year: int | None = None) -> str:
+    """Format canonical annual report sheet title such as '2026 Annual'."""
+    now = _mmt_now()
+    y = year if year is not None else now.year
+    return f"{y} Annual"
+
+
+def is_annual_sheet_due(year: int, now_mmt: datetime | None = None) -> bool:
+    """
+    Annual sheet automation triggers after December 30 every year (i.e. Dec 31 onward MMT),
+    or for any past completed year (< current_mmt.year).
+    """
+    now = now_mmt or _mmt_now()
+    if year < now.year:
+        return True
+    if year == now.year and now.month == 12 and now.day >= 31:
+        return True
+    return False
+
+
+def _format_annual_worksheet(
+    ss: gspread.Spreadsheet,
+    ws: gspread.Worksheet,
+    year: int,
+    class_count: int,
+):
+    """Apply executive annual dashboard styling & 3 native embedded Google Sheets charts."""
+    sheet_id = getattr(ws, "id", None)
+    if sheet_id is None or not hasattr(ss, "batch_update"):
+        return
+
+    theme = _THEME_GOLD_EXEC
+    border_soft = {"style": "SOLID", "color": {"red": 0.82, "green": 0.87, "blue": 0.85}}
+    border_card = {"style": "SOLID_MEDIUM", "color": theme["banner_bg"]}
+    class_end_row = 28 + max(class_count, 1)  # header row 28 (1-based) + data rows
+
+    try:
+        requests = _existing_chart_delete_requests(ss, sheet_id)
+        requests.extend([
+            {
+                "updateSheetProperties": {
+                    "properties": {
+                        "sheetId": sheet_id,
+                        "tabColor": theme["tab_color"],
+                        "gridProperties": {"hideGridlines": True, "frozenRowCount": 1},
+                    },
+                    "fields": "tabColor,gridProperties.hideGridlines,gridProperties.frozenRowCount",
+                }
+            },
+            # Global typography
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": class_end_row + 15, "startColumnIndex": 0, "endColumnIndex": 18},
+                    "cell": {"userEnteredFormat": {"textFormat": {"fontFamily": "Roboto", "fontSize": 10}}},
+                    "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                }
+            },
+            # Heights
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
+                    "properties": {"pixelSize": 42},
+                    "fields": "pixelSize",
+                }
+            },
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 1, "endIndex": 8},
+                    "properties": {"pixelSize": 25},
+                    "fields": "pixelSize",
+                }
+            },
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 10, "endIndex": 12},
+                    "properties": {"pixelSize": 30},
+                    "fields": "pixelSize",
+                }
+            },
+            {
+                "updateDimensionProperties": {
+                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 12, "endIndex": 25},
+                    "properties": {"pixelSize": 24},
+                    "fields": "pixelSize",
+                }
+            },
+            # Row 1 Hero Banner
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 8},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": theme["banner_bg"],
+                            "textFormat": {"bold": True, "fontSize": 13, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            # KPI Subheader Row 2 & Mini Method Header G2:H2
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 5},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": theme["subhdr_bg"],
+                            "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 0.10, "green": 0.14, "blue": 0.10}},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 6, "endColumnIndex": 8},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": theme["subhdr_bg"],
+                            "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            # Highlight Hero KPI Row 3
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 3, "startColumnIndex": 0, "endColumnIndex": 5},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": theme["kpi_bg"],
+                            "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat)",
+                }
+            },
+            # KPI & Method Mini-table Borders
+            {
+                "updateBorders": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 8, "startColumnIndex": 0, "endColumnIndex": 5},
+                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
+                    "innerHorizontal": border_soft, "innerVertical": border_soft,
+                }
+            },
+            {
+                "updateBorders": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 5, "startColumnIndex": 6, "endColumnIndex": 8},
+                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
+                    "innerHorizontal": border_soft, "innerVertical": border_soft,
+                }
+            },
+            # Section Headers Row 11 & Row 27
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 10, "endRowIndex": 11, "startColumnIndex": 0, "endColumnIndex": 8},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": {"red": 0.90, "green": 0.95, "blue": 0.92},
+                            "textFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto", "foregroundColor": theme["banner_bg"]},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 26, "endRowIndex": 27, "startColumnIndex": 0, "endColumnIndex": 3},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": {"red": 0.90, "green": 0.95, "blue": 0.92},
+                            "textFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto", "foregroundColor": theme["banner_bg"]},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            # Table Headers Row 12 (Months) & Row 28 (Classes)
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 11, "endRowIndex": 12, "startColumnIndex": 0, "endColumnIndex": 8},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": theme["tblhdr_bg"],
+                            "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 27, "endRowIndex": 28, "startColumnIndex": 0, "endColumnIndex": 3},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": theme["tblhdr_bg"],
+                            "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            # ANNUAL TOTAL Row 25
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 24, "endRowIndex": 25, "startColumnIndex": 0, "endColumnIndex": 8},
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": {"red": 0.85, "green": 0.94, "blue": 0.89},
+                            "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                            "verticalAlignment": "MIDDLE",
+                        }
+                    },
+                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                }
+            },
+            # Monthly & Class Table Borders
+            {
+                "updateBorders": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 11, "endRowIndex": 25, "startColumnIndex": 0, "endColumnIndex": 8},
+                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
+                    "innerHorizontal": border_soft, "innerVertical": border_soft,
+                }
+            },
+            {
+                "updateBorders": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 27, "endRowIndex": class_end_row, "startColumnIndex": 0, "endColumnIndex": 3},
+                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
+                    "innerHorizontal": border_soft, "innerVertical": border_soft,
+                }
+            },
+            # Number formatting (#,##0 & %)
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 8, "startColumnIndex": 1, "endColumnIndex": 2},
+                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
+                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                }
+            },
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 3, "endRowIndex": 6, "startColumnIndex": 3, "endColumnIndex": 4},
+                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "PERCENT", "pattern": "0.0%"}, "horizontalAlignment": "RIGHT"}},
+                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                }
+            },
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 5, "startColumnIndex": 7, "endColumnIndex": 8},
+                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
+                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                }
+            },
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 12, "endRowIndex": 25, "startColumnIndex": 1, "endColumnIndex": 8},
+                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
+                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                }
+            },
+            {
+                "repeatCell": {
+                    "range": {"sheetId": sheet_id, "startRowIndex": 28, "endRowIndex": class_end_row, "startColumnIndex": 1, "endColumnIndex": 3},
+                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
+                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                }
+            },
+            {
+                "autoResizeDimensions": {
+                    "dimensions": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": 9}
+                }
+            },
+            # Chart 1 (Top-Right): Donut Pie of Payment Method Distribution
+            _pie_chart_req(
+                sheet_id=sheet_id,
+                title=f"{year} Payment Method Share",
+                domain_row_start=2,
+                domain_row_end=5,
+                domain_col=6,
+                series_col=7,
+                anchor_row=0,
+                anchor_col=9,
+                width=440,
+                height=225,
+            ),
+            # Chart 2 (Mid-Right): Stacked Column Chart of Jan..Dec Donations by Payment Method
+            _basic_chart_req(
+                sheet_id=sheet_id,
+                title=f"{year} Monthly Donations by Payment Method (Ks)",
+                chart_type="COLUMN",
+                row_start=11,
+                row_end=24,
+                domain_col=0,
+                series_specs=[
+                    (2, {"red": 0.15, "green": 0.39, "blue": 0.92}),  # KBZPay Blue
+                    (3, {"red": 0.58, "green": 0.20, "blue": 0.92}),  # WavePay Purple
+                    (4, {"red": 0.85, "green": 0.47, "blue": 0.02}),  # NUGPay Amber
+                ],
+                anchor_row=10,
+                anchor_col=9,
+                width=620,
+                height=340,
+                header_count=1,
+                stacked_type="STACKED",
+            ),
+        ])
+
+        if class_count >= 1:
+            requests.append(
+                _basic_chart_req(
+                    sheet_id=sheet_id,
+                    title=f"{year} Donations by Class / Grade (Ks)",
+                    chart_type="BAR",
+                    row_start=27,
+                    row_end=class_end_row,
+                    domain_col=0,
+                    series_specs=[(1, {"red": 0.06, "green": 0.46, "blue": 0.32})],
+                    anchor_row=26,
+                    anchor_col=4,
+                    width=480,
+                    height=max(240, min(420, 90 + class_count * 32)),
+                    header_count=1,
+                )
+            )
+
+        ss.batch_update({"requests": requests})
+    except Exception as e:
+        print(f"[sheets] _format_annual_worksheet({year}) skipped: {e}")
+
+
+def sync_annual_sheet(year: int | None = None) -> dict:
+    """
+    Create/update the Annual Executive Summary Sheet (e.g. '2026 Annual') with:
+      - All-Year KPI Summary formulas
+      - 12-Month breakdown table (January..December) across KBZPay / WavePay / NUGPay
+      - Class/Grade breakdown table
+      - 3 Embedded Google Sheets Charts (Method Share Donut, Monthly Stacked Column, Class Bar)
+    """
+    now = _mmt_now()
+    y = year if year is not None else now.year
+    tab_title = annual_tab_name(y)
+
+    try:
+        ss = _get_spreadsheet()
+        ws_don = _ensure_tab(_DONATIONS_SHEET, _DONATIONS_HEADERS)
+        _ensure_donations_n_header(ws_don)
+        hdr_row, headers, all_rows = _read_table(ws_don, "Submitted At", _DONATIONS_HEADERS)
+
+        monthly_buckets = {
+            m: {"confirmed_ks": 0, "kbz": 0, "wave": 0, "nug": 0, "confirmed_cnt": 0, "pending_ks": 0, "rejected_cnt": 0}
+            for m in range(1, 13)
+        }
+        class_buckets: dict[str, dict[str, int]] = {}
+
+        for idx, raw_row in enumerate(all_rows[hdr_row:], start=hdr_row + 1):
+            if not any(str(c).strip() for c in raw_row):
+                continue
+            rec = _row_to_donation_dict(headers, raw_row, row_num=idx)
+            ym = _parse_donation_year_month(rec.get("Submitted At", ""))
+            if not ym or ym[0] != y:
+                continue
+            m_num = ym[1]
+            b = monthly_buckets[m_num]
+            st = str(rec.get("Status", "Confirmed")).strip().lower()
+            ent_amt = int(_clean_int_str(rec.get("Entered Amount (Ks)", "0")))
+            if st == "pending":
+                b["pending_ks"] += ent_amt
+                continue
+            if st == "rejected":
+                b["rejected_cnt"] += 1
+                continue
+
+            conf_amt = int(_clean_int_str(rec.get("Confirmed Amount (Ks)") or rec.get("Entered Amount (Ks)") or "0"))
+            b["confirmed_cnt"] += 1
+            b["confirmed_ks"] += conf_amt
+            mk = _normalize_method_key(str(rec.get("Payment Method", "")))
+            if mk == "KBZ":
+                b["kbz"] += conf_amt
+            elif mk == "Wave":
+                b["wave"] += conf_amt
+            elif mk == "NUG":
+                b["nug"] += conf_amt
+
+            cls = str(rec.get("Class", "Unknown")).strip() or "Unknown"
+            if cls not in class_buckets:
+                class_buckets[cls] = {"ks": 0, "cnt": 0}
+            class_buckets[cls]["ks"] += conf_amt
+            class_buckets[cls]["cnt"] += 1
+
+        now_str = now.strftime("%Y-%m-%d %I:%M:%S %p MMT")
+        month_rows = []
+        for m_num in range(1, 13):
+            b = monthly_buckets[m_num]
+            month_rows.append([
+                _MONTH_NAMES_LONG[m_num - 1],
+                str(b["confirmed_ks"]),
+                str(b["kbz"]),
+                str(b["wave"]),
+                str(b["nug"]),
+                str(b["confirmed_cnt"]),
+                str(b["pending_ks"]),
+                str(b["rejected_cnt"]),
+            ])
+
+        class_rows = [
+            [cls, str(info["ks"]), str(info["cnt"])]
+            for cls, info in sorted(class_buckets.items(), key=lambda x: (-x[1]["ks"], x[0]))
+        ]
+        if not class_rows:
+            class_rows = [["No confirmed classes yet", "0", "0"]]
+
+        grid: list[list[str]] = [
+            [f"🏆 {y} Annual Donation & Impact Report", "Time Zone: MMT (UTC+6:30)", "", "Last Synced", now_str],
+            ["Annual Summary Metric", "Total Value", "Unit", "Count / Share", "Description", "", "Payment Method", "Annual Confirmed (Ks)"],
+            ["🏆 Annual Confirmed Total", "=B25", "Ks", "=F25", f"All confirmed donations in {y}", "", "KBZPay", "=C25"],
+            ["💙 KBZPay Annual Total", "=C25", "Ks", "=IF(B3>0, C25/B3, 0)", "Share of annual total", "", "WavePay", "=D25"],
+            ["💜 WavePay Annual Total", "=D25", "Ks", "=IF(B3>0, D25/B3, 0)", "Share of annual total", "", "NUGPay", "=E25"],
+            ["🟡 NUGPay Annual Total", "=E25", "Ks", "=IF(B3>0, E25/B3, 0)", "Share of annual total", "", "", ""],
+            ["⏳ Pending Verification", "=G25", "Ks", '=COUNTIF(B13:B24, ">0")', "Active giving months", "", "", ""],
+            ["❌ Rejected Submissions", "=H25", "Count", "", "Excluded from confirmed totals", "", "", ""],
+            [""],
+            [""],
+            [f"📅 Month-by-Month Breakdown ({y})"],
+            ["Month", "Confirmed Total (Ks)", "KBZPay (Ks)", "WavePay (Ks)", "NUGPay (Ks)", "Confirmed Count", "Pending (Ks)", "Rejected Count"],
+        ] + month_rows + [
+            ["ANNUAL TOTAL", "=SUM(B13:B24)", "=SUM(C13:C24)", "=SUM(D13:D24)", "=SUM(E13:E24)", "=SUM(F13:F24)", "=SUM(G13:G24)", "=SUM(H13:H24)"],
+            [""],
+            [f"🎓 Confirmed Contributions by Class / Grade ({y})"],
+            ["Class / Grade", "Confirmed Total (Ks)", "Confirmed Count"],
+        ] + class_rows
+
+        created = False
+        try:
+            ws_a = ss.worksheet(tab_title)
+        except gspread.WorksheetNotFound:
+            ws_a = ss.add_worksheet(title=tab_title, rows=max(120, len(grid) + 30), cols=18)
+            created = True
+
+        if getattr(ws_a, "col_count", 18) < 18:
+            ws_a.add_cols(18 - ws_a.col_count)
+        if hasattr(ws_a, "clear"):
+            ws_a.clear()
+
+        ws_a.update(
+            values=grid,
+            range_name=f"A1:H{len(grid)}",
+            value_input_option="USER_ENTERED",
+        )
+        _format_annual_worksheet(ss, ws_a, y, len(class_buckets))
+
+        return {
+            "tab_title": tab_title,
+            "year": y,
+            "created": created,
+            "annual_total_ks": sum(b["confirmed_ks"] for b in monthly_buckets.values()),
+            "kbz_total_ks": sum(b["kbz"] for b in monthly_buckets.values()),
+            "wave_total_ks": sum(b["wave"] for b in monthly_buckets.values()),
+            "nug_total_ks": sum(b["nug"] for b in monthly_buckets.values()),
+            "confirmed_count": sum(b["confirmed_cnt"] for b in monthly_buckets.values()),
+            "pending_ks": sum(b["pending_ks"] for b in monthly_buckets.values()),
+            "rejected_count": sum(b["rejected_cnt"] for b in monthly_buckets.values()),
+            "by_class": {cls: info["ks"] for cls, info in class_buckets.items()},
+        }
+    except Exception as e:
+        print(f"[sheets] sync_annual_sheet({tab_title}) failed: {e}")
+        return {"tab_title": tab_title, "year": y, "error": str(e)}
+
+
+def sync_due_annual_sheets(force_current_year: bool = False) -> list[dict]:
+    """
+    Create/update '{year} Annual' sheets when due (after December 30 each year,
+    for past years, or if the Annual tab already exists or force_current_year=True).
+    """
+    now = _mmt_now()
+    ss = _get_spreadsheet()
+    existing_titles: set[str] = set()
+    try:
+        existing_titles = {w.title for w in ss.worksheets()}
+    except Exception:
+        pass
+
+    candidate_years: set[int] = {now.year}
+    try:
+        ws_don = _ensure_tab(_DONATIONS_SHEET, _DONATIONS_HEADERS)
+        hdr_row, _, all_rows = _read_table(ws_don, "Submitted At", _DONATIONS_HEADERS)
+        for row in all_rows[hdr_row:]:
+            if not row:
+                continue
+            ym = _parse_donation_year_month(row[0])
+            if ym:
+                candidate_years.add(ym[0])
+    except Exception:
+        pass
+
+    results: list[dict] = []
+    for y in sorted(candidate_years):
+        tab_t = annual_tab_name(y)
+        due = is_annual_sheet_due(y, now) or (tab_t in existing_titles) or (force_current_year and y == now.year)
+        if due:
+            results.append(sync_annual_sheet(y))
+    return results
 
 
 def sync_all_monthly_sheets() -> list[dict]:
