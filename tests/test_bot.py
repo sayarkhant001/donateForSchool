@@ -492,13 +492,22 @@ class TestSheetsIntegration(unittest.TestCase):
         self.assertTrue(any('"Wave*"' in f for f in formulas_col_b))
         self.assertTrue(any('"NUG*"' in f for f in formulas_col_b))
 
-        # Per-Account Breakdown section at rows 10..15+
+        # Isolated Per-Account Breakdown section with Logo col A, Provider Subtotals, and Final Audit Totals
         self.assertIn("Receiving Account Breakdown", ws_dec.rows[9][0])
-        self.assertEqual(ws_dec.rows[10][:4], ["Payment Method", "Account Holder Name", "Account Number / ID", "Confirmed Total (Ks)"])
-        acct_section_methods = [r[0] for r in ws_dec.rows[11:] if r and r[0] in ("KBZPay", "WavePay", "NUGPay")]
+        self.assertEqual(
+            ws_dec.rows[10][:5],
+            ["Logo", "Payment Method", "Account Holder Name", "Account Number / ID", "Confirmed Total (Ks)"],
+        )
+        acct_section_methods = [r[1] for r in ws_dec.rows[11:] if len(r) > 1 and r[1] in ("KBZPay", "WavePay", "NUGPay")]
         self.assertIn("KBZPay", acct_section_methods)
         self.assertIn("WavePay", acct_section_methods)
         self.assertIn("NUGPay", acct_section_methods)
+        col_b_all = [r[1] for r in ws_dec.rows if len(r) > 1]
+        self.assertTrue(any("KBZPay Subtotal" in b for b in col_b_all), col_b_all)
+        self.assertTrue(any("WavePay Subtotal" in b for b in col_b_all), col_b_all)
+        self.assertTrue(any("NUGPay Subtotal" in b for b in col_b_all), col_b_all)
+        self.assertTrue(any("All KBZPay Accounts Sum" in b for b in col_b_all), col_b_all)
+        self.assertTrue(any("FINAL GRAND TOTAL" in b for b in col_b_all), col_b_all)
         tx_hdr_idx = next(i for i, r in enumerate(ws_dec.rows) if r and r[0] == "Submitted At")
         self.assertEqual(ws_dec.rows[tx_hdr_idx][:4], ["Submitted At", "Student ID", "Class", "Payment Method"])
         self.assertEqual(len(ws_dec.rows) - (tx_hdr_idx + 1), 4)  # 4 Dec donations below transaction header
@@ -808,6 +817,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.ss_patcher.start()
 
         self.orig_send = app.bot.send_message
+        self.orig_photo = app.bot.send_photo
         self.orig_doc = app.bot.send_document
         self.orig_del = app.bot.delete_message
         self.orig_ans = app.bot.answer_callback_query
@@ -821,6 +831,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.orig_copy = app.bot.copy_message
 
         app.bot.send_message = MagicMock(return_value=MagicMock(message_id=777))
+        app.bot.send_photo = MagicMock(return_value=MagicMock(message_id=778))
         app.bot.send_document = MagicMock()
         app.bot.delete_message = MagicMock()
         app.bot.answer_callback_query = MagicMock()
@@ -837,6 +848,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
 
     def tearDown(self):
         app.bot.send_message = self.orig_send
+        app.bot.send_photo = self.orig_photo
         app.bot.send_document = self.orig_doc
         app.bot.delete_message = self.orig_del
         app.bot.answer_callback_query = self.orig_ans
@@ -888,6 +900,8 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.handle_callback(call_cls)
         call_met = MagicMock(id="cb3", from_user=call_begin.from_user, message=call_begin.message, data="method:KBZ")
         app.handle_callback(call_met)
+        app.bot.send_photo.assert_called()
+        self.assertIn("09981059064", app.bot.send_photo.call_args[1]["caption"])
         self.assertEqual(state.get_step(uid), "waiting_amount")
 
         # 5. Amount
@@ -1348,11 +1362,11 @@ class TestEndToEndBotFlows(unittest.TestCase):
         decorated = sheets.decorate_all_sheets()
         for expected_tab in (
             "Donations", "Admins", "Payment Accounts", "Users",
-            "Monitored Chats", "Moderation Settings", "Moderation Logs", "Settings",
+            "Monitored Chats", "Moderation Settings", "Moderation Logs", "Settings", "Admin Logs",
         ):
             self.assertIn(expected_tab, decorated)
             rows = self.fake_ss.worksheet(expected_tab).rows
-            self.assertTrue(rows[0][0].startswith(("📊", "👨‍💼", "💳", "👥", "🛡️", "⚙️", "📜", "🔧")), rows[0])
+            self.assertTrue(rows[0][0].startswith(("🏛️", "👨‍💼", "💳", "👥", "🛡️", "⚙️", "📜", "🔧", "🗂️")), rows[0])
             self.assertEqual(rows[1][0], "Summary Category")
             self.assertTrue(str(rows[2][1]).startswith("="), f"Expected KPI formula in {expected_tab}: {rows[2]}")
 
@@ -1439,6 +1453,104 @@ class TestEndToEndBotFlows(unittest.TestCase):
         msg_text = app.bot.edit_message_text.call_args[0][0]
         self.assertIn("2026 Annual", msg_text)
         self.assertIn("80,000 Ks", msg_text)
+
+    def test_isolated_multi_account_audit_admin_logs_logos_and_no_bar_chart_emoji(self):
+        from datetime import datetime
+
+        # 1. Configure multiple isolated KBZPay & WavePay accounts across classes
+        ws_acc = self.fake_ss.worksheet("Payment Accounts")
+        ws_acc.append_row(["Grade 10", "U Kyaw", "09111222333", "Daw Mya", "09444555666", "", "", "TRUE"])
+
+        # Add confirmed donations to two distinct KBZ accounts and two distinct Wave accounts + one NUG
+        ts_dec = "2026-12-22 10:00:00 AM MMT"
+        sheets.append_donation("G9A010", "Grade 9", "KBZ", "20000", "20000", ts_dec, "0990", "09981059064", "TXK1", "https://d/k1", "s1", 8001, status="Confirmed", confirmed_amount="20000", submitted_at=ts_dec)
+        sheets.append_donation("G10A020", "Grade 10", "KBZ", "30000", "30000", ts_dec, "0991", "09111222333", "TXK2", "https://d/k2", "s2", 8002, status="Confirmed", confirmed_amount="30000", submitted_at=ts_dec)
+        sheets.append_donation("G9A030", "Grade 9", "Wave", "15000", "15000", ts_dec, "0992", "09941197735", "TXW1", "https://d/w1", "s3", 8003, status="Confirmed", confirmed_amount="15000", submitted_at=ts_dec)
+        sheets.append_donation("G10A040", "Grade 10", "Wave", "25000", "25000", ts_dec, "0993", "09444555666", "TXW2", "https://d/w2", "s4", 8004, status="Confirmed", confirmed_amount="25000", submitted_at=ts_dec)
+        sheets.append_donation("G9A050", "Grade 9", "NUG", "10000", "10000", ts_dec, "n99", "sayarkhant*nugpay.app", "TXN1", "https://d/n1", "s5", 8005, status="Confirmed", confirmed_amount="10000", submitted_at=ts_dec)
+
+        with patch("lib.sheets._mmt_now", return_value=datetime(2026, 12, 22, 12, 0, tzinfo=sheets._MMT_TZ)):
+            summary = sheets.sync_month_sheet(2026, 12)
+            stats_txt = app._build_stats_text()
+
+        # Verify isolated totals per account and aggregated provider sums
+        self.assertEqual(summary["kbz_total_ks"], 50000)
+        self.assertEqual(summary["wave_total_ks"], 40000)
+        self.assertEqual(summary["nug_total_ks"], 10000)
+        self.assertEqual(summary["monthly_total_ks"], 100000)
+        by_acc = {(a["method"], a["account_number"]): a["confirmed_ks"] for a in summary["by_account"]}
+        self.assertEqual(by_acc[("KBZ", "09981059064")], 20000)
+        self.assertEqual(by_acc[("KBZ", "09111222333")], 30000)
+        self.assertEqual(by_acc[("Wave", "09941197735")], 15000)
+        self.assertEqual(by_acc[("Wave", "09444555666")], 25000)
+
+        # Verify Google Sheet "2026 December" rows isolate KBZ, Wave, NUG with logos, subtotals & audit block
+        ws_dec = self.fake_ss.worksheet("2026 December")
+        rows_b = [r[1] if len(r) > 1 else "" for r in ws_dec.rows]
+        kbz_sub_idx = rows_b.index("🟦 KBZPay Subtotal")
+        wave_sub_idx = rows_b.index("🟨 WavePay Subtotal")
+        nug_sub_idx = rows_b.index("🔷 NUGPay Subtotal")
+        self.assertLess(kbz_sub_idx, wave_sub_idx)
+        self.assertLess(wave_sub_idx, nug_sub_idx)
+        self.assertIn('=IMAGE("https://donate-for-school.vercel.app/api/index?logo=kbz", 1)', ws_dec.rows[11][0])
+        self.assertIn('=SUMIFS(P', ws_dec.rows[11][4])
+        self.assertIn(', I', ws_dec.rows[11][4])
+        self.assertIn(', D12,', ws_dec.rows[11][4])
+        self.assertEqual(ws_dec.rows[kbz_sub_idx][4], f"=SUM(E12:E{kbz_sub_idx})")
+        self.assertEqual(ws_dec.rows[wave_sub_idx][4], f"=SUM(E{kbz_sub_idx + 2}:E{wave_sub_idx})")
+        audit_kbz_idx = rows_b.index("🟦 All KBZPay Accounts Sum")
+        grand_idx = rows_b.index("💰 FINAL GRAND TOTAL (All KBZ + Wave + NUG)")
+        self.assertEqual(ws_dec.rows[audit_kbz_idx][4], f"=E{kbz_sub_idx + 1}")
+        self.assertTrue(ws_dec.rows[grand_idx][4].startswith("=SUM(E"))
+
+        # Verify Telegram stats isolates KBZ / Wave / NUG with provider subtotals & Final Grand Total
+        self.assertIn("KBZPay Accounts (Isolated)", stats_txt)
+        self.assertIn("<b>All KBZPay Sum: 50,000 Ks</b>", stats_txt)
+        self.assertIn("WavePay Accounts (Isolated)", stats_txt)
+        self.assertIn("<b>All WavePay Sum: 40,000 Ks</b>", stats_txt)
+        self.assertIn("FINAL GRAND TOTAL: 100,000 Ks", stats_txt)
+
+        # 2. Verify Admin Logs recording + adm_admin_logs view
+        admin_uid = 999001
+        app.handle_callback(MagicMock(id="cb_sync", from_user=_make_user(admin_uid, "Sayar", "Khant", "admin"), message=MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=951), data="adm_sync_month"))
+        logs = sheets.get_recent_admin_logs(limit=10)
+        self.assertTrue(any(l.get("Action") == "SYNC_SHEETS" for l in logs), logs)
+
+        app.bot.edit_message_text.reset_mock()
+        app.handle_callback(MagicMock(id="cb_alogs", from_user=_make_user(admin_uid, "Sayar", "Khant", "admin"), message=MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=952), data="adm_admin_logs"))
+        alogs_txt = app.bot.edit_message_text.call_args[0][0]
+        self.assertIn("SYNC_SHEETS", alogs_txt)
+
+        # 3. Verify GET /api/index?logo=kbz|wave|nug returns valid PNG image bytes
+        class FakeLogoHandler(app.handler):
+            def __init__(self, path):
+                self.path = path
+                self.headers = {}
+                self.wfile = io.BytesIO()
+                self.status_code = None
+                self.resp_headers = {}
+
+            def send_response(self, code, message=None):
+                self.status_code = code
+
+            def send_header(self, keyword, value):
+                self.resp_headers[keyword] = value
+
+            def end_headers(self):
+                pass
+
+        for k in ("kbz", "wave", "nug"):
+            h = FakeLogoHandler(f"/api/index?logo={k}")
+            h.do_GET()
+            self.assertEqual(h.status_code, 200)
+            self.assertEqual(h.resp_headers.get("Content-Type"), "image/png")
+            self.assertTrue(h.wfile.getvalue().startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # 4. Verify zero barred 📊 emojis remain across code & Burmese guide
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in ("api/index.py", "lib/messages.py", "lib/sheets.py", "BOT_GUIDE_MM.md"):
+            with open(os.path.join(root, rel), "r", encoding="utf-8") as fh:
+                self.assertNotIn("📊", fh.read(), rel)
 
 
 if __name__ == "__main__":

@@ -97,7 +97,8 @@ Admin Panel မှ Group နှင့် Channel များကို အော
 
 Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အောက်ရှိ **👨‍💼 Admin ထိန်းချုပ်ခန်းမ** Inline ခလုတ်ကို နှိပ်၍ဖြစ်စေ ဖွင့်နိုင်သည် -
 - **⏳ စိစစ်ရန် အလှူများ** — Pending ဖြစ်နေသော လှူဒါန်းမှုများ၏ Screenshot၊ TX ID နှင့် ပမာဏကို ကြည့်ရှုပြီး **✅ အတည်ပြုမည်** / **✏️ ပမာဏပြင် + အတည်ပြု** / **❌ ငြင်းပယ်မည်** (အတည်ပြုပြီးသည်နှင့် ကျောင်းသားထံ လက်မှတ် အလိုအလျောက် ပို့ပေးသည်)
-- **📊 စာရင်းအင်း** — ယနေ့နှင့် ဤလ (MMT) အတည်ပြုပြီး လှူဒါန်းငွေ စာရင်း (KBZ / Wave / NUG) + Pending စာရင်း
+- **📑 စာရင်းအင်း** — ယနေ့နှင့် ဤလ (MMT) အတည်ပြုပြီး လှူဒါန်းငွေ စာရင်း (🟦 KBZPay / 🟨 WavePay / 🔷 NUGPay အကောင့်တစ်ခုချင်း + Provider Subtotal + Final Total) + Pending စာရင်း
+- **🗂️ Admin မှတ်တမ်း** — Admin များ၏ အတည်ပြုခြင်း၊ ငြင်းပယ်ခြင်း၊ Broadcast နှင့် System Sync လုပ်ဆောင်ချက် Audit Logs (Google Sheets `Admin Logs` Tab)
 - **💳 ငွေလွှဲအကောင့်များ** — တန်းအလိုက် KBZ/Wave/NUG အကောင့်များ
 - **📢 Broadcast ပို့မည်** — အုပ်စုအလိုက် စာသား/မီဒီယာ Broadcast ပို့မည်
 - **📂 Group / Channel များ** — စာရင်းသွင်းထားသော Chat များ၏ Category ပြောင်းမည် / စာရင်းမှ ဖယ်မည်
@@ -112,13 +113,16 @@ Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အ�
 ## ၈။ Google Sheets Tab များ၊ Charts နှင့် နှစ်စဉ်/လစဉ် အလိုအလျောက် စနစ်
 
 1. **`Donations` (Master Start-to-End ၁၈ ကော်လံ A–R):** KPI Summary Block + Payment Method Donut Chart & Bar Chart + Method/Status Color Pills များဖြင့် အလှဆင်ထားသည်။
-2. **`Admins` (Admin Users Data):** `Admin User ID`, `Full Name`, `Username`, `Role`, `Status`, `Added At`, `Added By`, `Notes`
+2. **`Admins` & `Admin Logs`:**
+   - **`Admins`:** `Admin User ID`, `Full Name`, `Username`, `Role`, `Status`, `Added At`, `Added By`, `Notes`
+   - **`Admin Logs`:** Admin များ၏ လုပ်ဆောင်ချက်အားလုံး (`CONFIRM_DONATION`, `EDIT_CONFIRM_DONATION`, `REJECT_DONATION`, `BROADCAST`, `ADD_CHAT`, `SET_CHAT_CATEGORY`, `REMOVE_CHAT`, `UNMUTE_USER`, `SYNC_SHEETS`, `SYNC_ANNUAL`) ကို အချိန်/Admin/Target/Result နှင့်တကွ Audit Log အဖြစ် မှတ်တမ်းတင်ပေးသည်။
 3. **လစဉ် Sheet များ (`YYYY Month`, ဥပမာ `2026 December`, `2027 January`):**
-   - **Monthly Summary (Rows 1–8) + Charts ၂ ခု:** `Monthly Total`, `KBZPay Total`, `WavePay Total`, `NUGPay Total`, `Pending Verification`, `Rejected` Formula များနှင့် Donut + Bar Chart များ အလိုအလျောက် ပါဝင်သည်။
+   - **Monthly Summary (Rows 1–8) + Charts ၃ ခု:** `Monthly Total`, `🟦 KBZPay Total`, `🟨 WavePay Total`, `🔷 NUGPay Total`, `Pending Verification`, `Rejected` Formula များနှင့် Donut + Bar Chart များ ပါဝင်သည်။
+   - **Isolated Account Breakdown + Provider Subtotals + Final Audit Totals:** KBZPay / WavePay / NUGPay အကောင့်တစ်ခုချင်းစီကို Brand Logo (`=IMAGE(...)`) နှင့်တကွ သီးခြားခွဲထုတ်ပြီး Account တစ်ခုချင်းစီ၏ စုစုပေါင်း၊ Provider Subtotal (`All KBZPay / All WavePay / All NUGPay`) နှင့် `FINAL GRAND TOTAL` ကို Audit စစ်ဆေးရလွယ်ကူစွာ တွက်ချက်ပေးသည်။
    - **လစဉ် အလိုအလျောက် ဖန်တီးခြင်း (Automation):** Vercel Cron (`/api/cron` — နေ့စဉ် `00:00 MMT`) နှင့် `ensure_current_month_sheet()` မှ လသစ်ရောက်သည်နှင့် Tab အသစ် အလိုအလျောက် ဖန်တီးပေးသည်။
 4. **နှစ်စဉ် Annual Report Sheet (`YYYY Annual`, ဥပမာ `2026 Annual`):**
    - **နှစ်စဉ် December 30 ကျော်တိုင်း (Dec 31 00:00 MMT မှစ၍) အလိုအလျောက် ဖန်တီးပေးသည်!**
-   - ၁၂ လစာ (`January–December`) Breakdown ဇယား၊ တန်းအလိုက် (`Class/Grade`) ဇယားနှင့် **Chart ၃ ခု** (Payment Method Share Donut Chart, 12-Month Stacked Column Chart, Class/Grade Bar Chart) ပါဝင်သည်။
+   - Real KBZPay / WavePay / NUGPay Logo များ၊ ၁၂ လစာ (`January–December`) Breakdown ဇယား၊ တန်းအလိုက် (`Class/Grade`) ဇယားနှင့် **Chart ၃ ခု** (Payment Method Share Donut Chart, 12-Month Stacked Column Chart, Class/Grade Bar Chart) ပါဝင်သည်။
 5. **`Payment Accounts` / `Users` / `Monitored Chats` / `Moderation Logs` / `Settings`:** Dashboard Banner + KPI Summary Formula များ + Gridlines ပိတ်ထားသော Clean Card Design + Charts များဖြင့် စနစ်တကျ အလှဆင်ထားသည်။
 
 ---

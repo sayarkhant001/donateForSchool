@@ -30,8 +30,8 @@ CHOOSE_CLASS = "📚 ကျေးဇူးပြု၍ တန်း (Grade) က�
 
 CHOOSE_METHOD = "💳 ကျေးဇူးပြု၍ ငွေလွှဲနည်းလမ်းကို ရွေးချယ်ပေးပါနော်"
 
-WAVE_LABEL  = "💜 WavePay"
-NUG_LABEL   = "🟡 NUGPay"
+WAVE_LABEL  = "🟨 WavePay"
+NUG_LABEL   = "🔷 NUGPay"
 
 NO_ACCOUNT = (
     "🙏 အားနာပါသည် — ဤတန်းအတွက် {} အကောင့် မထည့်သွင်းရသေးပါ။\n"
@@ -46,7 +46,7 @@ SHOW_ACCOUNT_WAVE = (
 )
 
 SHOW_ACCOUNT_NUG = (
-    "✅ NUGPay အကောင့် အချက်အလက်\n\n"
+    "🔷 NUGPay အကောင့် အချက်အလက်\n\n"
     "👤 အမည်  - {account_name}\n"
     "🔑 NUG ID - {account_number}\n\n"
     "အထက်ပါ အကောင့်သို့ ငွေလွှဲပေးပြီးနောက် ဆက်လက်လုပ်ဆောင်ပေးပါနော် 🙏"
@@ -118,7 +118,7 @@ BROADCAST_PROMPT = (
 
 BROADCAST_SENT = "✅ သတင်းစကားကို {count} ခုထံ အောင်မြင်စွာ ပေးပို့ပြီးပါပြီ။"
 
-STATS_HEADER = "📊 လှူဒါန်းမှု စာရင်း"
+STATS_HEADER = "📑 လှူဒါန်းမှု စာရင်း"
 
 NO_STATS = "📭 မှတ်တမ်း ဒေတာ မရှိသေးပါ။"
 

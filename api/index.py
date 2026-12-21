@@ -79,19 +79,44 @@ def _make_method_keyboard(methods: list[str]) -> telebot.types.InlineKeyboardMar
 
 
 def _method_label(method: str) -> str:
-    """Return a nice emoji label for any payment method."""
+    """Return a brand-matched icon + label for any payment method."""
     m = (method or "").upper()
     if "WAVE" in m:
         return MSG.WAVE_LABEL
     if "NUG" in m:
         return MSG.NUG_LABEL
     if "KBZ" in m:
-        return "🏦 KBZPay"
+        return "🟦 KBZPay"
     if "CB" in m:
         return "🏦 CBPay"
     if "AYA" in m:
         return "🏦 AYAPay"
     return f"💳 {method}"
+
+
+_LOGO_ASSETS = {
+    "kbz": ("kbzpay.png", "kbzpay_card.png"),
+    "wave": ("wavepay.png", "wavepay_card.png"),
+    "nug": ("nugpay.png", "nugpay_card.png"),
+}
+
+
+def _resolve_logo_path(method_or_key: str, card: bool = False) -> str | None:
+    """Resolve absolute filesystem path to a bundled official KBZPay/WavePay/NUGPay PNG logo."""
+    m = (method_or_key or "").strip().lower().replace(".png", "")
+    key = None
+    if "kbz" in m:
+        key = "kbz"
+    elif "wave" in m:
+        key = "wave"
+    elif "nug" in m:
+        key = "nug"
+    if not key:
+        return None
+    fname = _LOGO_ASSETS[key][1 if card else 0]
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    p = os.path.join(base_dir, "lib", "logos", fname)
+    return p if os.path.isfile(p) else None
 
 
 def _make_start_keyboard(user_id: int | None = None) -> telebot.types.InlineKeyboardMarkup:
@@ -138,17 +163,70 @@ def _format_amount_safe(raw) -> str:
     return f"{int(digits):,}" if digits else "0"
 
 
+def _format_isolated_accounts_lines(
+    accounts: list[dict],
+    include_zero: bool = False,
+    indent: str = "  ",
+) -> list[str]:
+    """Group accounts cleanly by provider (KBZ / Wave / NUG), showing per-account totals, provider subtotals, and final audit totals."""
+    grouped: dict[str, list[dict]] = {"KBZ": [], "Wave": [], "NUG": [], "Other": []}
+    for a in accounts:
+        mk = a.get("method", "Other")
+        key = mk if mk in ("KBZ", "Wave", "NUG") else "Other"
+        if include_zero or a.get("confirmed_ks") or a.get("pending_ks"):
+            grouped[key].append(a)
+
+    meta = {
+        "KBZ": ("🟦", "KBZPay"),
+        "Wave": ("🟨", "WavePay"),
+        "NUG": ("🔷", "NUGPay"),
+        "Other": ("💳", "Other"),
+    }
+    out: list[str] = []
+    provider_sums: list[tuple[str, str, int, int]] = []
+    for mk in ("KBZ", "Wave", "NUG", "Other"):
+        grp = grouped[mk]
+        if not grp:
+            continue
+        icon, disp = meta[mk]
+        out.append(f"{indent}{icon} <b>{disp} Accounts (Isolated)</b>")
+        sum_ks = 0
+        sum_cnt = 0
+        for a in grp:
+            holder = html.escape(str(a.get("account_name") or ""))
+            num = html.escape(str(a.get("account_number") or "-"))
+            lbl = f"{holder} (<code>{num}</code>)" if holder and holder != "-" else f"<code>{num}</code>"
+            c_ks = int(a.get("confirmed_ks", 0) or 0)
+            c_cnt = int(a.get("confirmed_count", 0) or 0)
+            p_ks = int(a.get("pending_ks", 0) or 0)
+            sum_ks += c_ks
+            sum_cnt += c_cnt
+            pend_note = f" [⏳ {p_ks:,} Ks]" if p_ks else ""
+            out.append(f"{indent}  ◦ {lbl}: <b>{c_ks:,} Ks</b> ({c_cnt} ကြိမ်){pend_note}")
+        out.append(f"{indent}  ➤ <b>All {disp} Sum: {sum_ks:,} Ks</b> ({sum_cnt} ကြိမ်)")
+        provider_sums.append((icon, disp, sum_ks, sum_cnt))
+
+    if provider_sums:
+        grand_ks = sum(x[2] for x in provider_sums)
+        grand_cnt = sum(x[3] for x in provider_sums)
+        out.append(f"{indent}🧾 <b>Final Totals (Audit Summary)</b>")
+        for icon, disp, s_ks, _ in provider_sums:
+            out.append(f"{indent}  • {icon} All {disp}: <b>{s_ks:,} Ks</b>")
+        out.append(f"{indent}  • 💰 <b>FINAL GRAND TOTAL: {grand_ks:,} Ks</b> ({grand_cnt} ကြိမ်)")
+    return out
+
+
 def _format_stats_message(s: dict, label: str) -> str:
     by_method = s.get("by_method", {})
     lines = [
-        f"📊 <b>{label}</b>",
+        f"📑 <b>{label}</b>",
         "─────────────────────",
         f"✅ အတည်ပြုပြီး အကြိမ်ရေ - {s['total_count']} ကြိမ်",
         f"💰 အတည်ပြုပြီး စုစုပေါင်း - {s['total_entered_ks']:,} Ks",
         "",
-        f"<b>💙 KBZPay</b>  - {by_method.get('KBZ', 0):,} Ks",
-        f"<b>💜 WavePay</b> - {by_method.get('Wave', 0):,} Ks",
-        f"<b>🟡 NUGPay</b>  - {by_method.get('NUG', 0):,} Ks",
+        f"<b>🟦 KBZPay</b>  - {by_method.get('KBZ', 0):,} Ks",
+        f"<b>🟨 WavePay</b> - {by_method.get('Wave', 0):,} Ks",
+        f"<b>🔷 NUGPay</b>  - {by_method.get('NUG', 0):,} Ks",
     ]
     for extra_m, extra_amt in sorted(by_method.items()):
         if extra_m not in ("KBZ", "Wave", "NUG") and extra_amt:
@@ -160,18 +238,10 @@ def _format_stats_message(s: dict, label: str) -> str:
         )
 
     if s.get("by_account"):
-        lines.append("\n<b>🏦 အကောင့်အလိုက် လက်ခံရရှိငွေ (Account Breakdown)</b>")
-        for a in s["by_account"]:
-            mk = a.get("method", "")
-            icon = "💙" if mk == "KBZ" else ("💜" if mk == "Wave" else ("🟡" if mk == "NUG" else "💳"))
-            holder = html.escape(str(a.get("account_name") or ""))
-            num = html.escape(str(a.get("account_number") or "-"))
-            label_acc = f"{holder} ({num})" if holder and holder != "-" else num
-            pend_note = f" [⏳ {a['pending_ks']:,} Ks]" if a.get("pending_ks") else ""
-            lines.append(
-                f"  • {icon} {html.escape(mk)} | {label_acc}: "
-                f"<b>{a.get('confirmed_ks', 0):,} Ks</b> ({a.get('confirmed_count', 0)} ကြိမ်){pend_note}"
-            )
+        acct_lines = _format_isolated_accounts_lines(s["by_account"], include_zero=False)
+        if acct_lines:
+            lines.append("\n<b>🏦 အကောင့်အလိုက် လက်ခံရရှိငွေ (Isolated by Provider)</b>")
+            lines.extend(acct_lines)
 
     if s.get("by_class"):
         lines.append("\n<b>📚 တန်းအလိုက်</b>")
@@ -334,7 +404,7 @@ def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
         )
     )
     kb.add(
-        telebot.types.InlineKeyboardButton("📊 စာရင်းအင်း", callback_data="adm_stats"),
+        telebot.types.InlineKeyboardButton("📑 စာရင်းအင်း", callback_data="adm_stats"),
         telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
     )
     kb.add(
@@ -346,8 +416,11 @@ def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
         telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
     )
     kb.add(
-        telebot.types.InlineKeyboardButton("📆 Sheets & Charts Sync", callback_data="adm_sync_month"),
+        telebot.types.InlineKeyboardButton("🗂️ Admin မှတ်တမ်း", callback_data="adm_admin_logs"),
         telebot.types.InlineKeyboardButton(f"🏆 {sheets.annual_tab_name()}", callback_data="adm_annual"),
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton("📆 Sheets & Charts Sync", callback_data="adm_sync_month"),
     )
     return text, kb
 
@@ -533,6 +606,14 @@ def _confirm_and_issue_certificate(
             cert_status_line = f"⚠️ အတည်ပြုပြီးသော်လည်း ကျောင်းသား DM ထံ မပို့နိုင်ပါ: {html.escape(str(e)[:80])}"
 
     month_tab = sheets.month_tab_name()
+    sheets.log_admin_action(
+        getattr(admin_user, "id", ""),
+        admin_label,
+        "EDIT_CONFIRM_DONATION" if custom_amount is not None else "CONFIRM_DONATION",
+        f"{student_id} (TX:{tx_id})",
+        f"{class_name} | {method} | {_format_amount_safe(conf_amt)} Ks",
+        "Confirmed + Cert Sent" if "ပေးပို့ပြီး" in cert_status_line else "Confirmed",
+    )
     return True, (
         f"✅ <b>အတည်ပြုပြီးပါပြီ!</b>\n"
         f"─────────────────────\n"
@@ -571,6 +652,14 @@ def _reject_pending_donation(admin_user: telebot.types.User, row_num: int) -> tu
         except Exception:
             pass
 
+    sheets.log_admin_action(
+        getattr(admin_user, "id", ""),
+        admin_label,
+        "REJECT_DONATION",
+        f"{rejected.get('Student ID', '')} (TX:{rejected.get('Transaction ID', '-')})",
+        f"{rejected.get('Class', '')} | {rejected.get('Payment Method', '')} | {rejected.get('Entered Amount (Ks)', '0')} Ks",
+        "Rejected",
+    )
     return True, (
         f"❌ <b>ငြင်းပယ်ပြီး (Rejected)</b>\n"
         f"🎓 Student ID: <b>{html.escape(str(rejected.get('Student ID', '')))}</b> | "
@@ -632,6 +721,22 @@ def _build_mod_logs_text() -> str:
             f"👤 {html.escape(str(row.get('Username', '')))}\n"
             f"  ⚡ {html.escape(str(row.get('Action', '')))} — {html.escape(str(row.get('Reason', '')))}"
         )
+    return "\n".join(lines)
+
+
+def _build_admin_logs_text() -> str:
+    logs = sheets.get_recent_admin_logs(limit=12)
+    if not logs:
+        return "📭 Admin လုပ်ဆောင်ချက် မှတ်တမ်း မရှိသေးပါ။"
+    lines = ["🗂️ <b>နောက်ဆုံး Admin မှတ်တမ်းများ (Admin Logs)</b>", "─────────────────────"]
+    for row in logs:
+        ts = html.escape(str(row.get("Timestamp", "")))
+        adm = html.escape(str(row.get("Admin Name", row.get("Admin ID", ""))))
+        act = html.escape(str(row.get("Action", "")))
+        tgt = html.escape(str(row.get("Target", "")))
+        det = html.escape(str(row.get("Details", "")))
+        res = html.escape(str(row.get("Result", "")))
+        lines.append(f"• <b>{act}</b> — {adm}\n  🎯 {tgt} | {det}\n  ✅ {res} (<code>{ts}</code>)")
     return "\n".join(lines)
 
 
@@ -813,6 +918,14 @@ def _handle_unmute(message: telebot.types.Message):
         )
         bot.restrict_chat_member(target_chat, target_uid, permissions=perms)
         state.reset_strikes(target_chat, target_uid)
+        sheets.log_admin_action(
+            getattr(message.from_user, "id", ""),
+            _display_name(message.from_user),
+            "UNMUTE_USER",
+            f"User {target_uid}",
+            f"Chat {target_chat}",
+            "Unmuted",
+        )
         bot.send_message(message.chat.id, f"✅ User <code>{target_uid}</code> ကို Mute ဖြုတ်ပေးပြီးပါပြီ။", parse_mode="HTML")
     except Exception as e:
         bot.send_message(message.chat.id, f"❌ Mute ဖြုတ်မရပါ: <code>{html.escape(str(e))}</code>", parse_mode="HTML")
@@ -841,6 +954,15 @@ def _execute_admin_broadcast(message: telebot.types.Message):
         return
 
     sent, failed = broadcast.broadcast_copy_to_targets(bot, chat_id, message.message_id, target_ids)
+    preview = (getattr(message, "text", None) or getattr(message, "caption", None) or getattr(message, "content_type", "media"))[:80]
+    sheets.log_admin_action(
+        user_id,
+        _display_name(message.from_user),
+        "BROADCAST",
+        target_label,
+        preview,
+        f"Sent {sent}, Failed {failed}",
+    )
     kb = telebot.types.InlineKeyboardMarkup()
     kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
     bot.send_message(
@@ -879,6 +1001,14 @@ def _execute_admin_register_chat(message: telebot.types.Message):
         title = getattr(chat_obj, "title", None) or str(chat_obj.id)
         ctype = getattr(chat_obj, "type", "group")
         sheets.register_monitored_chat(chat_obj.id, title, ctype, "active")
+        sheets.log_admin_action(
+            user_id,
+            _display_name(message.from_user),
+            "ADD_CHAT",
+            f"{title} ({chat_obj.id})",
+            ctype,
+            "Active",
+        )
         s_text, s_kb = _build_chat_category_view(str(chat_obj.id), show_back=True)
         bot.send_message(
             chat_id,
@@ -1170,13 +1300,21 @@ def handle_callback(call: telebot.types.CallbackQuery):
                 f"🏆 <b>{html.escape(res['tab_title'])} Summary & Charts Synced</b>\n"
                 "─────────────────────\n"
                 f"💰 Annual Confirmed Total: <b>{res['annual_total_ks']:,} Ks</b> ({res['confirmed_count']} ခု)\n"
-                f"💙 KBZPay: {res['kbz_total_ks']:,} Ks\n"
-                f"💜 WavePay: {res['wave_total_ks']:,} Ks\n"
-                f"🟡 NUGPay: {res['nug_total_ks']:,} Ks\n"
+                f"🟦 KBZPay: {res['kbz_total_ks']:,} Ks\n"
+                f"🟨 WavePay: {res['wave_total_ks']:,} Ks\n"
+                f"🔷 NUGPay: {res['nug_total_ks']:,} Ks\n"
                 f"⏳ Pending: {res['pending_ks']:,} Ks | ❌ Rejected: {res['rejected_count']} ခု\n"
                 + ("\n<b>🎓 တန်းအလိုက်</b>\n" + "\n".join(cls_lines) if cls_lines else "")
-                + "\n\n📊 Google Sheets ထဲတွင် Donut, Stacked Column နှင့် Class Bar Chart ၃ ခုပါ ထည့်သွင်းပြီးပါပြီ (နှစ်စဉ် Dec 30 ကျော်တိုင်း အလိုအလျောက် ထုတ်ပေးပါသည်)။"
+                + "\n\n📈 Google Sheets ထဲတွင် Donut, Stacked Column နှင့် Class Bar Chart ၃ ခုပါ ထည့်သွင်းပြီးပါပြီ (နှစ်စဉ် Dec 30 ကျော်တိုင်း အလိုအလျောက် ထုတ်ပေးပါသည်)။"
             )
+        sheets.log_admin_action(
+            user_id,
+            _display_name(call.from_user),
+            "SYNC_ANNUAL",
+            res.get("tab_title", sheets.annual_tab_name()),
+            f"{res.get('annual_total_ks', 0):,} Ks" if "error" not in res else res.get("error", ""),
+            "OK" if "error" not in res else "Error",
+        )
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
@@ -1197,22 +1335,18 @@ def handle_callback(call: telebot.types.CallbackQuery):
             if "error" in s:
                 lines.append(f"⚠️ <b>{html.escape(s.get('tab_title', ''))}</b>: {html.escape(s['error'])}")
             else:
-                acct_lines = []
-                for a in s.get("by_account", []):
-                    if a.get("confirmed_ks") or a.get("pending_ks"):
-                        mk = a.get("method", "")
-                        holder = html.escape(str(a.get("account_name") or ""))
-                        num = html.escape(str(a.get("account_number") or "-"))
-                        lbl = f"{holder} ({num})" if holder else num
-                        pend = f" | ⏳ {a['pending_ks']:,}" if a.get("pending_ks") else ""
-                        acct_lines.append(f"     ◦ {mk}: {lbl} → <b>{a['confirmed_ks']:,} Ks</b>{pend}")
+                acct_lines = _format_isolated_accounts_lines(
+                    s.get("by_account", []),
+                    include_zero=False,
+                    indent="   ",
+                )
                 lines.append(
                     f"✅ <b>{html.escape(s.get('tab_title', ''))}</b> "
                     f"({'New' if s.get('created') else 'Updated'})\n"
                     f"   • 💰 Monthly Total: <b>{s.get('monthly_total_ks', 0):,} Ks</b> ({s.get('confirmed_count', 0)} ခု)\n"
-                    f"   • 💙 KBZ: {s.get('kbz_total_ks', 0):,} Ks | "
-                    f"💜 Wave: {s.get('wave_total_ks', 0):,} Ks | "
-                    f"🟡 NUG: {s.get('nug_total_ks', 0):,} Ks\n"
+                    f"   • 🟦 All KBZ: {s.get('kbz_total_ks', 0):,} Ks | "
+                    f"🟨 All Wave: {s.get('wave_total_ks', 0):,} Ks | "
+                    f"🔷 All NUG: {s.get('nug_total_ks', 0):,} Ks\n"
                     + ("\n".join(acct_lines) + "\n" if acct_lines else "")
                     + f"   • ⏳ Pending: {s.get('pending_count', 0)} ခု"
                 )
@@ -1221,6 +1355,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
                 lines.append(
                     f"🏆 <b>{html.escape(a['tab_title'])}</b>: <b>{a['annual_total_ks']:,} Ks</b> ({a['confirmed_count']} ခု)"
                 )
+        sheets.log_admin_action(
+            user_id,
+            _display_name(call.from_user),
+            "SYNC_SHEETS",
+            f"{len(decorated_tabs)} tabs",
+            ", ".join(decorated_tabs[:6]),
+            "OK",
+        )
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
         bot.edit_message_text("\n".join(lines), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
@@ -1310,6 +1452,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
         bot.edit_message_text(_build_mod_logs_text(), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
+    if data == "adm_admin_logs":
+        if not security.is_admin(user_id):
+            return
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
+        bot.edit_message_text(_build_admin_logs_text(), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
     if data == "adm_broadcast":
         if not security.is_admin(user_id):
             return
@@ -1379,6 +1529,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
         _, target_id, category = data.split(":", 2)
         if category in sheets.CHAT_CATEGORIES:
             sheets.set_chat_category(target_id, category)
+            sheets.log_admin_action(
+                user_id,
+                _display_name(call.from_user),
+                "SET_CHAT_CATEGORY",
+                target_id,
+                category,
+                "OK",
+            )
         text, kb = _build_chat_category_view(target_id, show_back=(call.message.chat.type == "private"))
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
@@ -1388,6 +1546,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
             return
         target_id = data.split(":", 1)[1]
         sheets.remove_monitored_chat(target_id)
+        sheets.log_admin_action(
+            user_id,
+            _display_name(call.from_user),
+            "REMOVE_CHAT",
+            target_id,
+            "Removed from monitored list",
+            "Removed",
+        )
         text, kb = _build_mod_chats_view()
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
@@ -1500,11 +1666,26 @@ def handle_callback(call: telebot.types.CallbackQuery):
                 account_name=account["account_name"],
                 account_number=account["account_number"],
             )
+            if "KBZ" in m_upper:
+                account_text = account_text.replace("✅ WavePay / KBZPay", "🟦 KBZPay")
+            elif "WAVE" in m_upper:
+                account_text = account_text.replace("✅ WavePay / KBZPay", "🟨 WavePay")
 
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="cancel"))
 
-        bot.send_message(chat_id, account_text, reply_markup=kb)
+        logo_card_path = _resolve_logo_path(method, card=True)
+        sent_photo = False
+        if logo_card_path:
+            try:
+                with open(logo_card_path, "rb") as logo_f:
+                    bot.send_photo(chat_id, logo_f, caption=account_text, reply_markup=kb)
+                    sent_photo = True
+            except Exception as e:
+                print(f"[method] send_photo logo failed, falling back to text: {e}")
+        if not sent_photo:
+            bot.send_message(chat_id, account_text, reply_markup=kb)
+
         state.set_step(user_id, "waiting_amount")
         bot.send_message(chat_id, MSG.ASK_AMOUNT)
         return
@@ -1897,6 +2078,20 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body.encode())
 
+    def _send_bytes(
+        self,
+        status: int,
+        content_type: str,
+        data: bytes,
+        cache_control: str | None = None,
+    ):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
+        self.end_headers()
+        self.wfile.write(data)
+
     def _original_path(self) -> str:
         """Get the original request path before Vercel rewrites it."""
         uri = self.headers.get("X-Forwarded-Uri", "") or self.headers.get("X-Now-Route-Matches", "")
@@ -1911,6 +2106,16 @@ class handler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query)
         force = "1" in qs.get("force", [])
+
+        logo_vals = qs.get("logo", [])
+        if logo_vals:
+            logo_path = _resolve_logo_path(logo_vals[0], card=False)
+            if logo_path:
+                with open(logo_path, "rb") as f:
+                    self._send_bytes(200, "image/png", f.read(), cache_control="public, max-age=86400")
+            else:
+                self._send(404, json.dumps({"ok": False, "error": "Logo not found"}))
+            return
 
         if "setup" in path:
             try:

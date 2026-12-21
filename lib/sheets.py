@@ -32,6 +32,7 @@ Donations columns (A-R):
   Q (17): Confirmed By
   R (18): Confirmed At
 """
+
 import json
 import re
 import time
@@ -47,14 +48,18 @@ _SCOPES = [
 
 _MMT_TZ = timezone(timedelta(hours=6, minutes=30))
 
-_DONATIONS_SHEET    = "Donations"
-_ADMINS_SHEET       = "Admins"
-_ACCOUNTS_SHEET     = "Payment Accounts"
-_SETTINGS_SHEET     = "Settings"
-_USERS_SHEET        = "Users"
-_CHATS_SHEET        = "Monitored Chats"
+_DONATIONS_SHEET = "Donations"
+_ADMINS_SHEET = "Admins"
+_ACCOUNTS_SHEET = "Payment Accounts"
+_SETTINGS_SHEET = "Settings"
+_USERS_SHEET = "Users"
+_CHATS_SHEET = "Monitored Chats"
 _MOD_SETTINGS_SHEET = "Moderation Settings"
-_MOD_LOGS_SHEET     = "Moderation Logs"
+_MOD_LOGS_SHEET = "Moderation Logs"
+_ADMIN_LOGS_SHEET = "Admin Logs"
+
+_BASE_LOGO_URL = "https://donate-for-school.vercel.app/api/index?logo="
+_LOGO_QUERY_BY_METHOD = {"KBZ": "kbz", "Wave": "wave", "NUG": "nug"}
 
 _SETTINGS_TTL = 120.0
 _MOD_SETTINGS_TTL = 60.0
@@ -72,21 +77,46 @@ _sheet_admin_cache_ts: float = 0.0
 _ensured_month_tabs: set[str] = set()
 
 _DONATIONS_HEADERS = [
-    "Submitted At", "Student ID", "Class", "Payment Method",
-    "Entered Amount (Ks)", "SS Amount (Ks)",
-    "Transaction Date & Time", "From Account", "To Account",
-    "Transaction ID", "Screenshot Link", "Submitted By", "Telegram User ID",
-    "Amount Match", "Status", "Confirmed Amount (Ks)", "Confirmed By", "Confirmed At",
+    "Submitted At",
+    "Student ID",
+    "Class",
+    "Payment Method",
+    "Entered Amount (Ks)",
+    "SS Amount (Ks)",
+    "Transaction Date & Time",
+    "From Account",
+    "To Account",
+    "Transaction ID",
+    "Screenshot Link",
+    "Submitted By",
+    "Telegram User ID",
+    "Amount Match",
+    "Status",
+    "Confirmed Amount (Ks)",
+    "Confirmed By",
+    "Confirmed At",
 ]
 
 _ADMINS_HEADERS = [
-    "Admin User ID", "Full Name", "Username", "Role",
-    "Status", "Added At", "Added By", "Notes",
+    "Admin User ID",
+    "Full Name",
+    "Username",
+    "Role",
+    "Status",
+    "Added At",
+    "Added By",
+    "Notes",
 ]
 
 _MOD_SETTINGS_HEADERS = [
-    "Chat ID", "Links Admin Only", "Harassment Proof", "Nude Proof",
-    "Media Lock", "Auto Mute Strikes", "Warn In Chat", "Updated At",
+    "Chat ID",
+    "Links Admin Only",
+    "Harassment Proof",
+    "Nude Proof",
+    "Media Lock",
+    "Auto Mute Strikes",
+    "Warn In Chat",
+    "Updated At",
     "Homework Mode",
 ]
 
@@ -94,8 +124,24 @@ _CHATS_HEADERS = ["Chat ID", "Title", "Type", "Status", "Updated At", "Category"
 _USERS_HEADERS = ["User ID", "Username", "First Seen", "Session State"]
 _SETTINGS_HEADERS = ["Key", "Value"]
 _MOD_LOGS_HEADERS = [
-    "Timestamp", "Chat ID", "Chat Title", "User ID",
-    "Username", "Category", "Action", "Reason", "Snippet",
+    "Timestamp",
+    "Chat ID",
+    "Chat Title",
+    "User ID",
+    "Username",
+    "Category",
+    "Action",
+    "Reason",
+    "Snippet",
+]
+_ADMIN_LOGS_HEADERS = [
+    "Timestamp",
+    "Admin ID",
+    "Admin Name",
+    "Action",
+    "Target",
+    "Details",
+    "Result",
 ]
 
 CHAT_CATEGORIES = ("Primary", "Middle", "High", "Schoolwide", "Teachers")
@@ -159,9 +205,12 @@ def _ensure_tab(name: str, headers: list[str]) -> gspread.Worksheet:
 _METHODS = ["KBZ", "Wave", "NUG"]
 _ACCOUNTS_HEADERS = [
     "Class",
-    "KBZ Name", "KBZ Number",
-    "Wave Name", "Wave Number",
-    "NUG Name",  "NUG Number",
+    "KBZ Name",
+    "KBZ Number",
+    "Wave Name",
+    "Wave Number",
+    "NUG Name",
+    "NUG Number",
     "Active",
 ]
 
@@ -219,6 +268,7 @@ def setup_sheets():
     _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
     _ensure_tab(_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS)
     _ensure_tab(_MOD_LOGS_SHEET, _MOD_LOGS_HEADERS)
+    _ensure_tab(_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS)
 
     # Remove default empty Sheet1 tab if present
     try:
@@ -269,20 +319,28 @@ def _ensure_donations_n_header(ws: gspread.Worksheet):
 
 # ─── Donations & Pending Verification ─────────────────────────────────────────
 
+
 def _clean_int_str(raw) -> str:
     digits = re.sub(r"[^0-9]", "", str(raw or ""))
     return digits or "0"
 
 
-def _row_to_donation_dict(headers: list[str], row: list[str], row_num: int | None = None) -> dict:
+def _row_to_donation_dict(
+    headers: list[str], row: list[str], row_num: int | None = None
+) -> dict:
     rec = {}
     for i, h in enumerate(headers):
         rec[h] = row[i] if i < len(row) else ""
     # Legacy rows (pre-15 columns) with blank Status count as Confirmed unless marked Pending/Rejected
     if not str(rec.get("Status", "")).strip():
         rec["Status"] = "Confirmed"
-    if not str(rec.get("Confirmed Amount (Ks)", "")).strip() and rec["Status"] == "Confirmed":
-        rec["Confirmed Amount (Ks)"] = rec.get("Entered Amount (Ks)", "") or rec.get("SS Amount (Ks)", "")
+    if (
+        not str(rec.get("Confirmed Amount (Ks)", "")).strip()
+        and rec["Status"] == "Confirmed"
+    ):
+        rec["Confirmed Amount (Ks)"] = rec.get("Entered Amount (Ks)", "") or rec.get(
+            "SS Amount (Ks)", ""
+        )
     if row_num is not None:
         rec["row_num"] = row_num
     return rec
@@ -443,7 +501,9 @@ def confirm_donation(
 
         rec = _row_to_donation_dict(headers, row, row_num=row_num)
         final_amt = _clean_int_str(
-            confirmed_amount if confirmed_amount else (rec.get("Entered Amount (Ks)") or rec.get("SS Amount (Ks)") or "0")
+            confirmed_amount
+            if confirmed_amount
+            else (rec.get("Entered Amount (Ks)") or rec.get("SS Amount (Ks)") or "0")
         )
         now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
 
@@ -453,7 +513,11 @@ def confirm_donation(
         row[16] = admin_label
         row[17] = now_str
 
-        ws.update(values=[row], range_name=f"A{row_num}:R{row_num}", value_input_option="USER_ENTERED")
+        ws.update(
+            values=[row],
+            range_name=f"A{row_num}:R{row_num}",
+            value_input_option="USER_ENTERED",
+        )
         ym = _parse_donation_year_month(rec.get("Submitted At", ""))
         if ym:
             sync_month_sheet(ym[0], ym[1])
@@ -490,7 +554,11 @@ def reject_donation(
         row[16] = admin_label
         row[17] = now_str
 
-        ws.update(values=[row], range_name=f"A{row_num}:R{row_num}", value_input_option="USER_ENTERED")
+        ws.update(
+            values=[row],
+            range_name=f"A{row_num}:R{row_num}",
+            value_input_option="USER_ENTERED",
+        )
         ym = _parse_donation_year_month(rec.get("Submitted At", ""))
         if ym:
             sync_month_sheet(ym[0], ym[1])
@@ -503,6 +571,7 @@ def reject_donation(
 
 
 # ─── Payment Accounts ─────────────────────────────────────────────────────────
+
 
 def get_all_classes(active_only: bool = True) -> list[str]:
     """
@@ -523,7 +592,9 @@ def get_all_classes(active_only: bool = True) -> list[str]:
                 active = str(r.get("Active", "")).strip().upper()
                 if active not in ("TRUE", "YES", "1", "✓"):
                     continue
-                has_method = any(str(r.get(f"{m} Number", "")).strip() for m in _METHODS) or bool(str(r.get("Account Number", "")).strip())
+                has_method = any(
+                    str(r.get(f"{m} Number", "")).strip() for m in _METHODS
+                ) or bool(str(r.get("Account Number", "")).strip())
                 if not has_method:
                     continue
             seen.add(cls)
@@ -579,14 +650,14 @@ def get_payment_account(class_name: str, method: str) -> dict | None:
     if active not in ("TRUE", "YES", "1", "✓"):
         return None
     m = method.strip()
-    name   = str(row.get(f"{m} Name",   "")).strip()
+    name = str(row.get(f"{m} Name", "")).strip()
     number = str(row.get(f"{m} Number", "")).strip()
     if not number:
         return None
     return {
-        "class":          class_name,
-        "method":         m,
-        "account_name":   name,
+        "class": class_name,
+        "method": m,
+        "account_name": name,
         "account_number": number,
     }
 
@@ -603,6 +674,7 @@ def get_all_accounts() -> list[dict]:
 
 # ─── Settings ─────────────────────────────────────────────────────────────────
 
+
 def get_settings(force_refresh: bool = False) -> dict:
     """
     Reads the Settings tab and returns a dict of {key: value}.
@@ -610,14 +682,19 @@ def get_settings(force_refresh: bool = False) -> dict:
     """
     global _settings_cache, _settings_cache_ts
     now = time.time()
-    if not force_refresh and _settings_cache is not None and (now - _settings_cache_ts) < _SETTINGS_TTL:
+    if (
+        not force_refresh
+        and _settings_cache is not None
+        and (now - _settings_cache_ts) < _SETTINGS_TTL
+    ):
         return _settings_cache
     try:
         ws = get_sheet(_SETTINGS_SHEET)
         records = _table_records(ws, "Key", _SETTINGS_HEADERS)
         _settings_cache = {
             str(r.get("Key", "")).strip(): str(r.get("Value", "")).strip()
-            for r in records if r.get("Key")
+            for r in records
+            if r.get("Key")
         }
         _settings_cache_ts = now
         return _settings_cache
@@ -713,6 +790,7 @@ def remove_custom_allowed_word(word: str) -> tuple[bool, list[str]]:
 
 # ─── Stats ────────────────────────────────────────────────────────────────────
 
+
 def _normalize_method_key(method: str) -> str:
     m = method.upper()
     if "KBZ" in m:
@@ -746,7 +824,47 @@ def _method_display_name(mk: str) -> str:
     return mk or "Other"
 
 
-def _build_accounts_lookup() -> tuple[dict[tuple[str, str], tuple[str, str]], dict[tuple[str, str], tuple[str, str]], list[dict]]:
+def _method_badge_prefix(mk: str) -> str:
+    if mk == "KBZ":
+        return "🟦"
+    if mk == "Wave":
+        return "🟨"
+    if mk == "NUG":
+        return "🔷"
+    return "💳"
+
+
+def _method_logo_formula(mk: str) -> str:
+    q = _LOGO_QUERY_BY_METHOD.get(mk)
+    if not q:
+        return ""
+    return f'=IMAGE("{_BASE_LOGO_URL}{q}", 1)'
+
+
+def _method_pill_style(m_val_upper: str) -> tuple[dict, dict] | None:
+    if "KBZ" in m_val_upper:
+        return (
+            {"red": 0.87, "green": 0.93, "blue": 1.0},
+            {"red": 0.12, "green": 0.33, "blue": 0.62},
+        )
+    if "WAVE" in m_val_upper:
+        return (
+            {"red": 1.0, "green": 0.95, "blue": 0.72},
+            {"red": 0.04, "green": 0.25, "blue": 0.55},
+        )
+    if "NUG" in m_val_upper:
+        return (
+            {"red": 0.88, "green": 0.93, "blue": 1.0},
+            {"red": 0.08, "green": 0.22, "blue": 0.62},
+        )
+    return None
+
+
+def _build_accounts_lookup() -> tuple[
+    dict[tuple[str, str], tuple[str, str]],
+    dict[tuple[str, str], tuple[str, str]],
+    list[dict],
+]:
     """Build Payment Accounts lookup maps and ordered configured accounts list."""
     by_method_num: dict[tuple[str, str], tuple[str, str]] = {}
     by_class_method: dict[tuple[str, str], tuple[str, str]] = {}
@@ -771,11 +889,13 @@ def _build_accounts_lookup() -> tuple[dict[tuple[str, str], tuple[str, str]], di
                 cfg_key = (mk, norm_key or disp_num.lower())
                 if cfg_key not in seen_cfg:
                     seen_cfg.add(cfg_key)
-                    configured.append({
-                        "method": mk,
-                        "account_name": holder,
-                        "account_number": disp_num,
-                    })
+                    configured.append(
+                        {
+                            "method": mk,
+                            "account_name": holder,
+                            "account_number": disp_num,
+                        }
+                    )
     except Exception:
         pass
 
@@ -810,7 +930,9 @@ def _resolve_donation_recipient(
     return mk, "", "Unspecified"
 
 
-def _summarize_accounts_from_records(records: list[dict], include_empty_configured: bool = False) -> list[dict]:
+def _summarize_accounts_from_records(
+    records: list[dict], include_empty_configured: bool = False
+) -> list[dict]:
     """Group donation amounts & counts by receiving account (KBZPay, WavePay, NUGPay)."""
     by_method_num, by_class_method, configured = _build_accounts_lookup()
     buckets: dict[tuple[str, str], dict] = {}
@@ -835,7 +957,9 @@ def _summarize_accounts_from_records(records: list[dict], include_empty_configur
         st = str(rec.get("Status", "Confirmed")).strip().lower()
         if st == "rejected":
             continue
-        mk, holder, disp_num = _resolve_donation_recipient(rec, by_method_num, by_class_method)
+        mk, holder, disp_num = _resolve_donation_recipient(
+            rec, by_method_num, by_class_method
+        )
         key = (mk, _normalize_acct_match_key(disp_num) or disp_num.lower())
         if key not in buckets:
             buckets[key] = {
@@ -855,12 +979,24 @@ def _summarize_accounts_from_records(records: list[dict], include_empty_configur
             buckets[key]["pending_ks"] += ent_amt
             buckets[key]["pending_count"] += 1
         else:
-            conf_amt = int(_clean_int_str(rec.get("Confirmed Amount (Ks)") or rec.get("Entered Amount (Ks)") or "0"))
+            conf_amt = int(
+                _clean_int_str(
+                    rec.get("Confirmed Amount (Ks)")
+                    or rec.get("Entered Amount (Ks)")
+                    or "0"
+                )
+            )
             buckets[key]["confirmed_ks"] += conf_amt
             buckets[key]["confirmed_count"] += 1
 
     items = list(buckets.values())
-    items.sort(key=lambda x: (order_rank.get(x["method"], 9), -x["confirmed_ks"], x["account_number"]))
+    items.sort(
+        key=lambda x: (
+            order_rank.get(x["method"], 9),
+            -x["confirmed_ks"],
+            x["account_number"],
+        )
+    )
     return items
 
 
@@ -903,7 +1039,10 @@ def _aggregate_stats(prefix: str, key_name: str) -> dict:
             if status == "rejected":
                 continue
 
-            raw_conf = str(rec.get("Confirmed Amount (Ks)", "") or rec.get("Entered Amount (Ks)", "0")).replace(",", "")
+            raw_conf = str(
+                rec.get("Confirmed Amount (Ks)", "")
+                or rec.get("Entered Amount (Ks)", "0")
+            ).replace(",", "")
             try:
                 amt = int(float(raw_conf or "0"))
             except Exception:
@@ -916,7 +1055,9 @@ def _aggregate_stats(prefix: str, key_name: str) -> dict:
             base["by_method"][m_key] = base["by_method"].get(m_key, 0) + amt
 
         if matched_records:
-            base["by_account"] = _summarize_accounts_from_records(matched_records, include_empty_configured=False)
+            base["by_account"] = _summarize_accounts_from_records(
+                matched_records, include_empty_configured=False
+            )
         return base
     except Exception as e:
         print(f"[sheets] _aggregate_stats({prefix}) failed: {e}")
@@ -948,6 +1089,7 @@ def get_monthly_stats(year: int | None = None, month: int | None = None) -> dict
 
 # ─── Admins & Users ───────────────────────────────────────────────────────────
 
+
 def register_or_update_admin(
     user_id: int,
     full_name: str = "",
@@ -978,7 +1120,11 @@ def register_or_update_admin(
                     row[6] if len(row) > 6 and row[6] else added_by,
                     notes or (row[7] if len(row) > 7 else ""),
                 ]
-                ws.update(values=[new_row], range_name=f"A{idx}:H{idx}", value_input_option="USER_ENTERED")
+                ws.update(
+                    values=[new_row],
+                    range_name=f"A{idx}:H{idx}",
+                    value_input_option="USER_ENTERED",
+                )
                 _sheet_admin_ids_cache = None
                 _sheet_admin_cache_ts = 0.0
                 return True
@@ -1001,8 +1147,10 @@ def get_admins(active_only: bool = True) -> list[dict]:
         records = _table_records(ws, "Admin User ID", _ADMINS_HEADERS)
         if active_only:
             records = [
-                r for r in records
-                if str(r.get("Status", "active")).strip().lower() in ("active", "true", "yes", "1", "")
+                r
+                for r in records
+                if str(r.get("Status", "active")).strip().lower()
+                in ("active", "true", "yes", "1", "")
             ]
         return records
     except Exception as e:
@@ -1013,7 +1161,10 @@ def get_admins(active_only: bool = True) -> list[dict]:
 def _get_sheet_admin_id_set() -> set[int]:
     global _sheet_admin_ids_cache, _sheet_admin_cache_ts
     now = time.time()
-    if _sheet_admin_ids_cache is not None and (now - _sheet_admin_cache_ts) < _ADMINS_TTL:
+    if (
+        _sheet_admin_ids_cache is not None
+        and (now - _sheet_admin_cache_ts) < _ADMINS_TTL
+    ):
         return _sheet_admin_ids_cache
     ids: set[int] = set()
     try:
@@ -1047,7 +1198,9 @@ def seed_env_admins():
         hdr_row, _, u_rows = _read_table(ws_u, "User ID", _USERS_HEADERS)
         for row in u_rows[hdr_row:]:
             if row and str(row[0]).strip().isdigit():
-                user_lookup[str(row[0]).strip()] = str(row[1]).strip() if len(row) > 1 else ""
+                user_lookup[str(row[0]).strip()] = (
+                    str(row[1]).strip() if len(row) > 1 else ""
+                )
     except Exception:
         pass
 
@@ -1065,6 +1218,7 @@ def seed_env_admins():
 
 
 # ─── Monthly Sheets & Automatic Rollover ("2026 December") ────────────────────
+
 
 def month_tab_name(year: int | None = None, month: int | None = None) -> str:
     """Format canonical monthly tab title such as '2026 December' (MMT)."""
@@ -1089,7 +1243,9 @@ def _parse_donation_year_month(submitted_at: str) -> tuple[int, int] | None:
     return None
 
 
-def _compute_monthly_summary_from_records(records: list[dict], include_empty_configured: bool = True) -> dict:
+def _compute_monthly_summary_from_records(
+    records: list[dict], include_empty_configured: bool = True
+) -> dict:
     """Calculate confirmed totals + KBZ/Wave/NUG + per-account breakdown + pending/rejected counts."""
     summary = {
         "monthly_total_ks": 0,
@@ -1100,7 +1256,9 @@ def _compute_monthly_summary_from_records(records: list[dict], include_empty_con
         "pending_count": 0,
         "pending_ks": 0,
         "rejected_count": 0,
-        "by_account": _summarize_accounts_from_records(records, include_empty_configured=include_empty_configured),
+        "by_account": _summarize_accounts_from_records(
+            records, include_empty_configured=include_empty_configured
+        ),
     }
     for rec in records:
         st = str(rec.get("Status", "Confirmed")).strip().lower()
@@ -1112,7 +1270,13 @@ def _compute_monthly_summary_from_records(records: list[dict], include_empty_con
         if st == "rejected":
             summary["rejected_count"] += 1
             continue
-        conf_amt = int(_clean_int_str(rec.get("Confirmed Amount (Ks)") or rec.get("Entered Amount (Ks)") or "0"))
+        conf_amt = int(
+            _clean_int_str(
+                rec.get("Confirmed Amount (Ks)")
+                or rec.get("Entered Amount (Ks)")
+                or "0"
+            )
+        )
         summary["confirmed_count"] += 1
         summary["monthly_total_ks"] += conf_amt
         mk = _normalize_method_key(str(rec.get("Payment Method", "")))
@@ -1122,6 +1286,21 @@ def _compute_monthly_summary_from_records(records: list[dict], include_empty_con
             summary["wave_total_ks"] += conf_amt
         elif mk == "NUG":
             summary["nug_total_ks"] += conf_amt
+    summary["accounts_by_provider"] = {}
+    for mk in ("KBZ", "Wave", "NUG", "Other"):
+        grp = [
+            a
+            for a in summary["by_account"]
+            if (a["method"] == mk if mk != "Other" else a["method"] not in ("KBZ", "Wave", "NUG"))
+        ]
+        summary["accounts_by_provider"][mk] = {
+            "accounts": grp,
+            "account_count": len(grp),
+            "confirmed_ks": sum(a["confirmed_ks"] for a in grp),
+            "confirmed_count": sum(a["confirmed_count"] for a in grp),
+            "pending_ks": sum(a["pending_ks"] for a in grp),
+            "pending_count": sum(a["pending_count"] for a in grp),
+        }
     return summary
 
 
@@ -1158,7 +1337,9 @@ _THEME_GOLD_EXEC = {
 }
 
 
-def _existing_chart_delete_requests(ss: gspread.Spreadsheet, sheet_id: int) -> list[dict]:
+def _existing_chart_delete_requests(
+    ss: gspread.Spreadsheet, sheet_id: int
+) -> list[dict]:
     """Build deleteEmbeddedObject requests for all existing charts on `sheet_id`."""
     try:
         meta = ss.fetch_sheet_metadata()
@@ -1192,38 +1373,50 @@ def _pie_chart_req(
             "chart": {
                 "spec": {
                     "title": title,
-                    "titleTextFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto"},
+                    "titleTextFormat": {
+                        "bold": True,
+                        "fontSize": 11,
+                        "fontFamily": "Roboto",
+                    },
                     "backgroundColor": {"red": 0.99, "green": 0.995, "blue": 0.995},
                     "pieChart": {
                         "legendPosition": "RIGHT_LEGEND",
                         "pieHole": 0.45,
                         "domain": {
                             "sourceRange": {
-                                "sources": [{
-                                    "sheetId": sheet_id,
-                                    "startRowIndex": domain_row_start,
-                                    "endRowIndex": domain_row_end,
-                                    "startColumnIndex": domain_col,
-                                    "endColumnIndex": domain_col + 1,
-                                }]
+                                "sources": [
+                                    {
+                                        "sheetId": sheet_id,
+                                        "startRowIndex": domain_row_start,
+                                        "endRowIndex": domain_row_end,
+                                        "startColumnIndex": domain_col,
+                                        "endColumnIndex": domain_col + 1,
+                                    }
+                                ]
                             }
                         },
                         "series": {
                             "sourceRange": {
-                                "sources": [{
-                                    "sheetId": sheet_id,
-                                    "startRowIndex": domain_row_start,
-                                    "endRowIndex": domain_row_end,
-                                    "startColumnIndex": series_col,
-                                    "endColumnIndex": series_col + 1,
-                                }]
+                                "sources": [
+                                    {
+                                        "sheetId": sheet_id,
+                                        "startRowIndex": domain_row_start,
+                                        "endRowIndex": domain_row_end,
+                                        "startColumnIndex": series_col,
+                                        "endColumnIndex": series_col + 1,
+                                    }
+                                ]
                             }
                         },
                     },
                 },
                 "position": {
                     "overlayPosition": {
-                        "anchorCell": {"sheetId": sheet_id, "rowIndex": anchor_row, "columnIndex": anchor_col},
+                        "anchorCell": {
+                            "sheetId": sheet_id,
+                            "rowIndex": anchor_row,
+                            "columnIndex": anchor_col,
+                        },
                         "offsetXPixels": 8,
                         "offsetYPixels": 4,
                         "widthPixels": width,
@@ -1259,41 +1452,53 @@ def _basic_chart_req(
             "chart": {
                 "spec": {
                     "title": title,
-                    "titleTextFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto"},
+                    "titleTextFormat": {
+                        "bold": True,
+                        "fontSize": 11,
+                        "fontFamily": "Roboto",
+                    },
                     "backgroundColor": {"red": 0.99, "green": 0.995, "blue": 0.995},
                     "basicChart": {
                         "chartType": chart_type.upper(),
-                        "legendPosition": "BOTTOM_LEGEND" if len(series_specs) > 1 else "NO_LEGEND",
+                        "legendPosition": "BOTTOM_LEGEND"
+                        if len(series_specs) > 1
+                        else "NO_LEGEND",
                         "headerCount": header_count,
                         "stackedType": stacked_type,
                         "axis": [
                             {"position": domain_axis_pos},
                             {"position": series_axis_pos},
                         ],
-                        "domains": [{
-                            "domain": {
-                                "sourceRange": {
-                                    "sources": [{
-                                        "sheetId": sheet_id,
-                                        "startRowIndex": row_start,
-                                        "endRowIndex": row_end,
-                                        "startColumnIndex": domain_col,
-                                        "endColumnIndex": domain_col + 1,
-                                    }]
+                        "domains": [
+                            {
+                                "domain": {
+                                    "sourceRange": {
+                                        "sources": [
+                                            {
+                                                "sheetId": sheet_id,
+                                                "startRowIndex": row_start,
+                                                "endRowIndex": row_end,
+                                                "startColumnIndex": domain_col,
+                                                "endColumnIndex": domain_col + 1,
+                                            }
+                                        ]
+                                    }
                                 }
                             }
-                        }],
+                        ],
                         "series": [
                             {
                                 "series": {
                                     "sourceRange": {
-                                        "sources": [{
-                                            "sheetId": sheet_id,
-                                            "startRowIndex": row_start,
-                                            "endRowIndex": row_end,
-                                            "startColumnIndex": s_col,
-                                            "endColumnIndex": s_col + 1,
-                                        }]
+                                        "sources": [
+                                            {
+                                                "sheetId": sheet_id,
+                                                "startRowIndex": row_start,
+                                                "endRowIndex": row_end,
+                                                "startColumnIndex": s_col,
+                                                "endColumnIndex": s_col + 1,
+                                            }
+                                        ]
                                     }
                                 },
                                 "targetAxis": series_axis_pos,
@@ -1305,7 +1510,11 @@ def _basic_chart_req(
                 },
                 "position": {
                     "overlayPosition": {
-                        "anchorCell": {"sheetId": sheet_id, "rowIndex": anchor_row, "columnIndex": anchor_col},
+                        "anchorCell": {
+                            "sheetId": sheet_id,
+                            "rowIndex": anchor_row,
+                            "columnIndex": anchor_col,
+                        },
                         "offsetXPixels": 8,
                         "offsetYPixels": 4,
                         "widthPixels": width,
@@ -1338,260 +1547,488 @@ def _apply_sheet_theme(
 
     banner_cols = max(num_cols, 5)
     summary_end_row = 2 + summary_count  # 1-based inclusive
-    border_soft = {"style": "SOLID", "color": {"red": 0.82, "green": 0.87, "blue": 0.86}}
+    border_soft = {
+        "style": "SOLID",
+        "color": {"red": 0.82, "green": 0.87, "blue": 0.86},
+    }
     border_card = {"style": "SOLID_MEDIUM", "color": theme["banner_bg"]}
     table_end_row = header_row_num + max(len(data_rows), 1)
     spacer_row_idx = header_row_num - 2  # 0-based index of blank spacer row
 
     try:
         requests = _existing_chart_delete_requests(ss, sheet_id)
-        requests.extend([
-            {
-                "updateSheetProperties": {
-                    "properties": {
-                        "sheetId": sheet_id,
-                        "tabColor": theme["tab_color"],
-                        "gridProperties": {
-                            "frozenRowCount": header_row_num,
-                            "hideGridlines": True,
+        requests.extend(
+            [
+                {
+                    "updateSheetProperties": {
+                        "properties": {
+                            "sheetId": sheet_id,
+                            "tabColor": theme["tab_color"],
+                            "gridProperties": {
+                                "frozenRowCount": header_row_num,
+                                "hideGridlines": True,
+                            },
                         },
-                    },
-                    "fields": "tabColor,gridProperties.frozenRowCount,gridProperties.hideGridlines",
-                }
-            },
-            # Global clean typography across active sheet area
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": table_end_row + 10, "startColumnIndex": 0, "endColumnIndex": max(banner_cols, 12)},
-                    "cell": {"userEnteredFormat": {"textFormat": {"fontFamily": "Roboto", "fontSize": 10}}},
-                    "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
-                }
-            },
-            # Comfortable row heights (Rows 1..9 sum to ~232px so side charts fit cleanly above Table Header!)
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
-                    "properties": {"pixelSize": 40},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 1, "endIndex": 2},
-                    "properties": {"pixelSize": 28},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 2, "endIndex": max(summary_end_row, 3)},
-                    "properties": {"pixelSize": 25},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": max(spacer_row_idx, 2), "endIndex": header_row_num - 1},
-                    "properties": {"pixelSize": 14},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": header_row_num - 1, "endIndex": header_row_num},
-                    "properties": {"pixelSize": 32},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": header_row_num, "endIndex": table_end_row},
-                    "properties": {"pixelSize": 26},
-                    "fields": "pixelSize",
-                }
-            },
-            # Row 1: Hero Title Banner
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": banner_cols},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["banner_bg"],
-                            "textFormat": {"bold": True, "fontSize": 13, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            # Row 2: Summary Sub-Header
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["subhdr_bg"],
-                            "textFormat": {"bold": True, "fontSize": 10, "fontFamily": "Roboto", "foregroundColor": {"red": 0.08, "green": 0.16, "blue": 0.13}},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            # KPI Card Borders
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": summary_end_row, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "top": border_card,
-                    "bottom": border_card,
-                    "left": border_card,
-                    "right": border_card,
-                    "innerHorizontal": border_soft,
-                    "innerVertical": border_soft,
-                }
-            },
-            # Table Header Row
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": header_row_num - 1, "endRowIndex": header_row_num, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["tblhdr_bg"],
-                            "textFormat": {"bold": True, "fontSize": 10, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
-                            "verticalAlignment": "MIDDLE",
-                            "horizontalAlignment": "LEFT",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment,horizontalAlignment)",
-                }
-            },
-            # Table Data Grid Card Borders
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": header_row_num - 1, "endRowIndex": table_end_row, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "top": border_card,
-                    "bottom": border_card,
-                    "left": border_card,
-                    "right": border_card,
-                    "innerHorizontal": border_soft,
-                    "innerVertical": border_soft,
-                }
-            },
-        ])
-
-        if summary_count >= 1:
-            # KPI Zebra + Highlight primary KPI Row 3
-            for k_idx in range(2, summary_end_row):
-                bg = theme["kpi_bg"] if k_idx == 2 else ({"red": 0.975, "green": 0.988, "blue": 0.982} if k_idx % 2 == 0 else {"red": 1, "green": 1, "blue": 1})
-                requests.append({
+                        "fields": "tabColor,gridProperties.frozenRowCount,gridProperties.hideGridlines",
+                    }
+                },
+                # Global clean typography across active sheet area
+                {
                     "repeatCell": {
-                        "range": {"sheetId": sheet_id, "startRowIndex": k_idx, "endRowIndex": k_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 0,
+                            "endRowIndex": table_end_row + 10,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": max(banner_cols, 12),
+                        },
                         "cell": {
                             "userEnteredFormat": {
-                                "backgroundColor": bg,
-                                "textFormat": {"bold": (k_idx == 2), "fontFamily": "Roboto"},
+                                "textFormat": {"fontFamily": "Roboto", "fontSize": 10}
+                            }
+                        },
+                        "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                    }
+                },
+                # Comfortable row heights (Rows 1..9 sum to ~232px so side charts fit cleanly above Table Header!)
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 0,
+                            "endIndex": 1,
+                        },
+                        "properties": {"pixelSize": 40},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 1,
+                            "endIndex": 2,
+                        },
+                        "properties": {"pixelSize": 28},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 2,
+                            "endIndex": max(summary_end_row, 3),
+                        },
+                        "properties": {"pixelSize": 25},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": max(spacer_row_idx, 2),
+                            "endIndex": header_row_num - 1,
+                        },
+                        "properties": {"pixelSize": 14},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": header_row_num - 1,
+                            "endIndex": header_row_num,
+                        },
+                        "properties": {"pixelSize": 32},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": header_row_num,
+                            "endIndex": table_end_row,
+                        },
+                        "properties": {"pixelSize": 26},
+                        "fields": "pixelSize",
+                    }
+                },
+                # Row 1: Hero Title Banner
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 0,
+                            "endRowIndex": 1,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": banner_cols,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["banner_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 13,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
                                 "verticalAlignment": "MIDDLE",
                             }
                         },
                         "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
                     }
-                })
+                },
+                # Row 2: Summary Sub-Header
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 2,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["subhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 10,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 0.08,
+                                        "green": 0.16,
+                                        "blue": 0.13,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                # KPI Card Borders
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": summary_end_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                # Table Header Row
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": header_row_num - 1,
+                            "endRowIndex": header_row_num,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["tblhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 10,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                                "horizontalAlignment": "LEFT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment,horizontalAlignment)",
+                    }
+                },
+                # Table Data Grid Card Borders
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": header_row_num - 1,
+                            "endRowIndex": table_end_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+            ]
+        )
+
+        if summary_count >= 1:
+            # KPI Zebra + Highlight primary KPI Row 3
+            for k_idx in range(2, summary_end_row):
+                bg = (
+                    theme["kpi_bg"]
+                    if k_idx == 2
+                    else (
+                        {"red": 0.975, "green": 0.988, "blue": 0.982}
+                        if k_idx % 2 == 0
+                        else {"red": 1, "green": 1, "blue": 1}
+                    )
+                )
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": k_idx,
+                                "endRowIndex": k_idx + 1,
+                                "startColumnIndex": 0,
+                                "endColumnIndex": 5,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": bg,
+                                    "textFormat": {
+                                        "bold": (k_idx == 2),
+                                        "fontFamily": "Roboto",
+                                    },
+                                    "verticalAlignment": "MIDDLE",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                        }
+                    }
+                )
             # Number format for summary values & counts (cols B & D)
             for sc in (1, 3):
-                requests.append({
-                    "repeatCell": {
-                        "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": summary_end_row, "startColumnIndex": sc, "endColumnIndex": sc + 1},
-                        "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": 2,
+                                "endRowIndex": summary_end_row,
+                                "startColumnIndex": sc,
+                                "endColumnIndex": sc + 1,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "numberFormat": {
+                                        "type": "NUMBER",
+                                        "pattern": "#,##0",
+                                    },
+                                    "horizontalAlignment": "RIGHT",
+                                }
+                            },
+                            "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                        }
                     }
-                })
+                )
 
         # Currency formatting on data columns
         for c_idx in currency_cols:
             if c_idx < num_cols:
-                requests.append({
-                    "repeatCell": {
-                        "range": {"sheetId": sheet_id, "startRowIndex": header_row_num, "endRowIndex": table_end_row, "startColumnIndex": c_idx, "endColumnIndex": c_idx + 1},
-                        "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": header_row_num,
+                                "endRowIndex": table_end_row,
+                                "startColumnIndex": c_idx,
+                                "endColumnIndex": c_idx + 1,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "numberFormat": {
+                                        "type": "NUMBER",
+                                        "pattern": "#,##0",
+                                    },
+                                    "horizontalAlignment": "RIGHT",
+                                }
+                            },
+                            "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                        }
                     }
-                })
+                )
 
         # Plain-text format (e.g. phone numbers with leading 0)
         for p_idx in plain_text_cols:
             if p_idx < num_cols:
-                requests.append({
-                    "repeatCell": {
-                        "range": {"sheetId": sheet_id, "startRowIndex": header_row_num, "endRowIndex": table_end_row + 50, "startColumnIndex": p_idx, "endColumnIndex": p_idx + 1},
-                        "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
-                        "fields": "userEnteredFormat.numberFormat",
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": header_row_num,
+                                "endRowIndex": table_end_row + 50,
+                                "startColumnIndex": p_idx,
+                                "endColumnIndex": p_idx + 1,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {"numberFormat": {"type": "TEXT"}}
+                            },
+                            "fields": "userEnteredFormat.numberFormat",
+                        }
                     }
-                })
+                )
 
         # Zebra rows + Method & Status pill badges
         for offset, row_vals in enumerate(data_rows):
             r_idx = header_row_num + offset
-            bg = {"red": 0.968, "green": 0.984, "blue": 0.996} if offset % 2 == 1 else {"red": 1.0, "green": 1.0, "blue": 1.0}
-            requests.append({
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "cell": {"userEnteredFormat": {"backgroundColor": bg, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,verticalAlignment)",
+            bg = (
+                {"red": 0.968, "green": 0.984, "blue": 0.996}
+                if offset % 2 == 1
+                else {"red": 1.0, "green": 1.0, "blue": 1.0}
+            )
+            requests.append(
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": r_idx,
+                            "endRowIndex": r_idx + 1,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": bg,
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,verticalAlignment)",
+                    }
                 }
-            })
+            )
             if method_col_idx is not None and method_col_idx < num_cols:
-                m_val = str(row_vals[method_col_idx] if method_col_idx < len(row_vals) else "").strip().upper()
-                m_badge = None
-                if "KBZ" in m_val:
-                    m_badge = ({"red": 0.86, "green": 0.92, "blue": 0.996}, {"red": 0.12, "green": 0.25, "blue": 0.69})
-                elif "WAVE" in m_val:
-                    m_badge = ({"red": 0.95, "green": 0.91, "blue": 1.0}, {"red": 0.42, "green": 0.13, "blue": 0.66})
-                elif "NUG" in m_val:
-                    m_badge = ({"red": 0.996, "green": 0.95, "blue": 0.78}, {"red": 0.57, "green": 0.25, "blue": 0.05})
+                m_val = (
+                    str(
+                        row_vals[method_col_idx]
+                        if method_col_idx < len(row_vals)
+                        else ""
+                    )
+                    .strip()
+                    .upper()
+                )
+                m_badge = _method_pill_style(m_val)
                 if m_badge:
-                    requests.append({
-                        "repeatCell": {
-                            "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": method_col_idx, "endColumnIndex": method_col_idx + 1},
-                            "cell": {
-                                "userEnteredFormat": {
-                                    "backgroundColor": m_badge[0],
-                                    "textFormat": {"bold": True, "foregroundColor": m_badge[1]},
-                                    "horizontalAlignment": "CENTER",
-                                }
-                            },
-                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                    requests.append(
+                        {
+                            "repeatCell": {
+                                "range": {
+                                    "sheetId": sheet_id,
+                                    "startRowIndex": r_idx,
+                                    "endRowIndex": r_idx + 1,
+                                    "startColumnIndex": method_col_idx,
+                                    "endColumnIndex": method_col_idx + 1,
+                                },
+                                "cell": {
+                                    "userEnteredFormat": {
+                                        "backgroundColor": m_badge[0],
+                                        "textFormat": {
+                                            "bold": True,
+                                            "foregroundColor": m_badge[1],
+                                        },
+                                        "horizontalAlignment": "CENTER",
+                                    }
+                                },
+                                "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                            }
                         }
-                    })
+                    )
             if status_col_idx is not None and status_col_idx < num_cols:
-                st_val = str(row_vals[status_col_idx] if status_col_idx < len(row_vals) else "").strip().lower()
+                st_val = (
+                    str(
+                        row_vals[status_col_idx]
+                        if status_col_idx < len(row_vals)
+                        else ""
+                    )
+                    .strip()
+                    .lower()
+                )
                 badge_style = None
                 if st_val in ("confirmed", "active", "true"):
-                    badge_style = ({"red": 0.82, "green": 0.98, "blue": 0.90}, {"red": 0.02, "green": 0.37, "blue": 0.27})
+                    badge_style = (
+                        {"red": 0.82, "green": 0.98, "blue": 0.90},
+                        {"red": 0.02, "green": 0.37, "blue": 0.27},
+                    )
                 elif st_val == "pending":
-                    badge_style = ({"red": 0.99, "green": 0.95, "blue": 0.78}, {"red": 0.57, "green": 0.25, "blue": 0.05})
+                    badge_style = (
+                        {"red": 0.99, "green": 0.95, "blue": 0.78},
+                        {"red": 0.57, "green": 0.25, "blue": 0.05},
+                    )
                 elif st_val in ("rejected", "removed", "kicked", "left", "false"):
-                    badge_style = ({"red": 0.99, "green": 0.89, "blue": 0.89}, {"red": 0.60, "green": 0.11, "blue": 0.11})
+                    badge_style = (
+                        {"red": 0.99, "green": 0.89, "blue": 0.89},
+                        {"red": 0.60, "green": 0.11, "blue": 0.11},
+                    )
                 if badge_style:
-                    requests.append({
-                        "repeatCell": {
-                            "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": status_col_idx, "endColumnIndex": status_col_idx + 1},
-                            "cell": {
-                                "userEnteredFormat": {
-                                    "backgroundColor": badge_style[0],
-                                    "textFormat": {"bold": True, "foregroundColor": badge_style[1]},
-                                    "horizontalAlignment": "CENTER",
-                                }
-                            },
-                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                    requests.append(
+                        {
+                            "repeatCell": {
+                                "range": {
+                                    "sheetId": sheet_id,
+                                    "startRowIndex": r_idx,
+                                    "endRowIndex": r_idx + 1,
+                                    "startColumnIndex": status_col_idx,
+                                    "endColumnIndex": status_col_idx + 1,
+                                },
+                                "cell": {
+                                    "userEnteredFormat": {
+                                        "backgroundColor": badge_style[0],
+                                        "textFormat": {
+                                            "bold": True,
+                                            "foregroundColor": badge_style[1],
+                                        },
+                                        "horizontalAlignment": "CENTER",
+                                    }
+                                },
+                                "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                            }
                         }
-                    })
+                    )
 
         # Auto-resize visible columns cleanly
-        requests.append({
-            "autoResizeDimensions": {
-                "dimensions": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": max(num_cols, 5)}
+        requests.append(
+            {
+                "autoResizeDimensions": {
+                    "dimensions": {
+                        "sheetId": sheet_id,
+                        "dimension": "COLUMNS",
+                        "startIndex": 0,
+                        "endIndex": max(num_cols, 5),
+                    }
+                }
             }
-        })
+        )
         if chart_builders:
             for fn in chart_builders:
                 requests.append(fn(sheet_id))
@@ -1619,23 +2056,40 @@ def _write_decorated_tab(
     """Rewrite a worksheet cleanly using unified Banner + KPI Summary + Styled Header + Data layout + Charts."""
     now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
     num_cols = max(len(headers), 5)
-    grid: list[list[str]] = [
-        [banner_title, "Time Zone: MMT (UTC+6:30)", "", "Last Synced", now_str],
-        ["Summary Category", "Value / Total", "Unit", "Count / Details", "Description"],
-    ] + summary_rows + [
-        [""],
-        list(headers),
-    ] + data_rows
+    grid: list[list[str]] = (
+        [
+            [banner_title, "Time Zone: MMT (UTC+6:30)", "", "Last Synced", now_str],
+            [
+                "Summary Category",
+                "Value / Total",
+                "Unit",
+                "Count / Details",
+                "Description",
+            ],
+        ]
+        + summary_rows
+        + [
+            [""],
+            list(headers),
+        ]
+        + data_rows
+    )
 
-    header_row_num = 2 + len(summary_rows) + 2  # row1 + row2 + summaries + spacer + headerRow
+    header_row_num = (
+        2 + len(summary_rows) + 2
+    )  # row1 + row2 + summaries + spacer + headerRow
     created = False
     try:
         ws = ss.worksheet(tab_title)
     except gspread.WorksheetNotFound:
-        ws = ss.add_worksheet(title=tab_title, rows=max(min_rows, len(grid) + 50), cols=max(num_cols, 16))
+        ws = ss.add_worksheet(
+            title=tab_title, rows=max(min_rows, len(grid) + 50), cols=max(num_cols, 16)
+        )
         created = True
 
-    if getattr(ws, "col_count", num_cols) < max(num_cols, 16 if chart_builders else num_cols):
+    if getattr(ws, "col_count", num_cols) < max(
+        num_cols, 16 if chart_builders else num_cols
+    ):
         ws.add_cols(max(num_cols, 16 if chart_builders else num_cols) - ws.col_count)
 
     # Set plain-text number format first on phone columns so leading 0s survive USER_ENTERED
@@ -1645,12 +2099,21 @@ def _write_decorated_tab(
             pre_reqs = [
                 {
                     "repeatCell": {
-                        "range": {"sheetId": sheet_id, "startRowIndex": header_row_num, "endRowIndex": header_row_num + max(len(data_rows), 20), "startColumnIndex": p_idx, "endColumnIndex": p_idx + 1},
-                        "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": header_row_num,
+                            "endRowIndex": header_row_num + max(len(data_rows), 20),
+                            "startColumnIndex": p_idx,
+                            "endColumnIndex": p_idx + 1,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {"numberFormat": {"type": "TEXT"}}
+                        },
                         "fields": "userEnteredFormat.numberFormat",
                     }
                 }
-                for p_idx in plain_text_cols if p_idx < num_cols
+                for p_idx in plain_text_cols
+                if p_idx < num_cols
             ]
             if pre_reqs:
                 ss.batch_update({"requests": pre_reqs})
@@ -1716,12 +2179,48 @@ def _donation_chart_builders(title_prefix: str) -> list:
 
 def _donation_summary_rows(start_row: int = 11) -> list[list[str]]:
     return [
-        ["💰 Total Confirmed Donations", f'=SUMIFS(P{start_row}:P, O{start_row}:O, "Confirmed")', "Ks", f'=COUNTIF(O{start_row}:O, "Confirmed")', "Admin-confirmed donations total"],
-        ["💙 KBZPay Total (Confirmed)", f'=SUMIFS(P{start_row}:P, D{start_row}:D, "KBZ*", O{start_row}:O, "Confirmed")', "Ks", f'=COUNTIFS(D{start_row}:D, "KBZ*", O{start_row}:O, "Confirmed")', "KBZPay confirmed total"],
-        ["💜 WavePay Total (Confirmed)", f'=SUMIFS(P{start_row}:P, D{start_row}:D, "Wave*", O{start_row}:O, "Confirmed")', "Ks", f'=COUNTIFS(D{start_row}:D, "Wave*", O{start_row}:O, "Confirmed")', "WavePay confirmed total"],
-        ["🟡 NUGPay Total (Confirmed)", f'=SUMIFS(P{start_row}:P, D{start_row}:D, "NUG*", O{start_row}:O, "Confirmed")', "Ks", f'=COUNTIFS(D{start_row}:D, "NUG*", O{start_row}:O, "Confirmed")', "NUGPay confirmed total"],
-        ["⏳ Pending Verification", f'=SUMIFS(E{start_row}:E, O{start_row}:O, "Pending")', "Ks", f'=COUNTIF(O{start_row}:O, "Pending")', "Awaiting admin approval"],
-        ["❌ Rejected", f'=SUMIFS(E{start_row}:E, O{start_row}:O, "Rejected")', "Ks", f'=COUNTIF(O{start_row}:O, "Rejected")', "Rejected submissions"],
+        [
+            "💰 Total Confirmed Donations",
+            f'=SUMIFS(P{start_row}:P, O{start_row}:O, "Confirmed")',
+            "Ks",
+            f'=COUNTIF(O{start_row}:O, "Confirmed")',
+            "Admin-confirmed donations total",
+        ],
+        [
+            "🟦 KBZPay Total (Confirmed)",
+            f'=SUMIFS(P{start_row}:P, D{start_row}:D, "KBZ*", O{start_row}:O, "Confirmed")',
+            "Ks",
+            f'=COUNTIFS(D{start_row}:D, "KBZ*", O{start_row}:O, "Confirmed")',
+            "KBZPay confirmed total",
+        ],
+        [
+            "🟨 WavePay Total (Confirmed)",
+            f'=SUMIFS(P{start_row}:P, D{start_row}:D, "Wave*", O{start_row}:O, "Confirmed")',
+            "Ks",
+            f'=COUNTIFS(D{start_row}:D, "Wave*", O{start_row}:O, "Confirmed")',
+            "WavePay confirmed total",
+        ],
+        [
+            "🔷 NUGPay Total (Confirmed)",
+            f'=SUMIFS(P{start_row}:P, D{start_row}:D, "NUG*", O{start_row}:O, "Confirmed")',
+            "Ks",
+            f'=COUNTIFS(D{start_row}:D, "NUG*", O{start_row}:O, "Confirmed")',
+            "NUGPay confirmed total",
+        ],
+        [
+            "⏳ Pending Verification",
+            f'=SUMIFS(E{start_row}:E, O{start_row}:O, "Pending")',
+            "Ks",
+            f'=COUNTIF(O{start_row}:O, "Pending")',
+            "Awaiting admin approval",
+        ],
+        [
+            "❌ Rejected",
+            f'=SUMIFS(E{start_row}:E, O{start_row}:O, "Rejected")',
+            "Ks",
+            f'=COUNTIF(O{start_row}:O, "Rejected")',
+            "Rejected submissions",
+        ],
     ]
 
 
@@ -1729,268 +2228,828 @@ def _format_month_worksheet_with_accounts(
     ss: gspread.Spreadsheet,
     ws: gspread.Worksheet,
     tab_title: str,
-    acct_count: int,
     tx_header_row: int,
     tx_rows: list[list[str]],
+    row_styles: dict,
 ):
-    """Apply rich dashboard styling + Per-Account section + 3 native charts on a Monthly Sheet."""
+    """Apply rich dashboard styling, isolated provider subtotals, audit table & 3 native charts on a Monthly Sheet."""
     sheet_id = getattr(ws, "id", None)
     if sheet_id is None or not hasattr(ss, "batch_update"):
         return
 
     theme = _THEME_EMERALD
     num_cols = len(_DONATIONS_HEADERS)
-    acct_header_row = 11  # 1-based Row 11
-    acct_end_row = 11 + acct_count
-    acct_total_row = acct_end_row + 1
+    subtotal_rows: list[int] = row_styles.get("subtotal_rows", [])
+    audit_banner_row: int = row_styles["audit_banner_row"]
+    audit_first_row: int = row_styles["audit_first_row"]
+    audit_last_row: int = row_styles["audit_last_row"]
+    grand_total_row: int = row_styles["grand_total_row"]
+    account_rows: list[tuple[int, str]] = row_styles.get("account_rows", [])
+    audit_rows_meta: list[tuple[int, str]] = row_styles.get("audit_rows_meta", [])
+
     tx_banner_row = tx_header_row - 1
     tx_end_row = tx_header_row + max(len(tx_rows), 1)
-    border_soft = {"style": "SOLID", "color": {"red": 0.82, "green": 0.87, "blue": 0.86}}
+    border_soft = {
+        "style": "SOLID",
+        "color": {"red": 0.82, "green": 0.87, "blue": 0.86},
+    }
     border_card = {"style": "SOLID_MEDIUM", "color": theme["banner_bg"]}
-    # Ensure gap below ALL ACCOUNTS TOTAL prevents Chart 3 at H10 from overlapping tx section
-    used_acct_height = 28 + 28 + (acct_count * 25) + 26
-    chart3_h = max(195, min(260, 75 + acct_count * 30))
-    spacer_px = max(18, chart3_h + 12 - used_acct_height)
+    total_block_rows = max(1, grand_total_row - 11)
+    used_acct_height = 28 + 28 + (total_block_rows * 30)
+    n_audit = max(1, audit_last_row - audit_first_row + 1)
+    chart3_h = max(210, min(260, 120 + n_audit * 34))
+    spacer_px = max(18, chart3_h + 14 - used_acct_height)
 
     try:
         requests = _existing_chart_delete_requests(ss, sheet_id)
-        requests.extend([
-            {
-                "updateSheetProperties": {
-                    "properties": {
-                        "sheetId": sheet_id,
-                        "tabColor": theme["tab_color"],
-                        "gridProperties": {"hideGridlines": True, "frozenRowCount": 1},
-                    },
-                    "fields": "tabColor,gridProperties.hideGridlines,gridProperties.frozenRowCount",
+        requests.extend(
+            [
+                {
+                    "updateSheetProperties": {
+                        "properties": {
+                            "sheetId": sheet_id,
+                            "tabColor": theme["tab_color"],
+                            "gridProperties": {
+                                "hideGridlines": True,
+                                "frozenRowCount": 1,
+                            },
+                        },
+                        "fields": "tabColor,gridProperties.hideGridlines,gridProperties.frozenRowCount",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 0,
+                            "endRowIndex": tx_end_row + 10,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": max(num_cols, 12),
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "textFormat": {"fontFamily": "Roboto", "fontSize": 10}
+                            }
+                        },
+                        "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                    }
+                },
+                # Heights: Banner 40, Subhdr 28, 6 KPIs 25, Spacer 14
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 0,
+                            "endIndex": 1,
+                        },
+                        "properties": {"pixelSize": 40},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 1,
+                            "endIndex": 2,
+                        },
+                        "properties": {"pixelSize": 28},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 2,
+                            "endIndex": 8,
+                        },
+                        "properties": {"pixelSize": 25},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 8,
+                            "endIndex": 9,
+                        },
+                        "properties": {"pixelSize": 14},
+                        "fields": "pixelSize",
+                    }
+                },
+                # Per-account + Audit section heights (30px height for crisp brand logos)
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 9,
+                            "endIndex": 11,
+                        },
+                        "properties": {"pixelSize": 28},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 11,
+                            "endIndex": grand_total_row,
+                        },
+                        "properties": {"pixelSize": 30},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": grand_total_row,
+                            "endIndex": grand_total_row + 1,
+                        },
+                        "properties": {"pixelSize": spacer_px},
+                        "fields": "pixelSize",
+                    }
+                },
+                # Transactions section heights
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": tx_banner_row - 1,
+                            "endIndex": tx_header_row,
+                        },
+                        "properties": {"pixelSize": 30},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": tx_header_row,
+                            "endIndex": tx_end_row,
+                        },
+                        "properties": {"pixelSize": 26},
+                        "fields": "pixelSize",
+                    }
+                },
+                # Top Hero Banner & KPI Card
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 0,
+                            "endRowIndex": 1,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["banner_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 13,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 2,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["subhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 0.08,
+                                        "green": 0.16,
+                                        "blue": 0.13,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 2,
+                            "endRowIndex": 3,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["kpi_bg"],
+                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat)",
+                    }
+                },
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 8,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 2,
+                            "endRowIndex": 8,
+                            "startColumnIndex": 1,
+                            "endColumnIndex": 2,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 2,
+                            "endRowIndex": 8,
+                            "startColumnIndex": 3,
+                            "endColumnIndex": 4,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                # Per-Account Section Banner (Row 10), Header (Row 11), Audit Banner & Grand Total Row
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 9,
+                            "endRowIndex": 10,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 7,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {
+                                    "red": 0.90,
+                                    "green": 0.95,
+                                    "blue": 0.92,
+                                },
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 11,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": theme["banner_bg"],
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 10,
+                            "endRowIndex": 11,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 7,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["tblhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": audit_banner_row - 1,
+                            "endRowIndex": audit_banner_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 7,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {
+                                    "red": 0.90,
+                                    "green": 0.95,
+                                    "blue": 0.92,
+                                },
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 10,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": theme["banner_bg"],
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": grand_total_row - 1,
+                            "endRowIndex": grand_total_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 7,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["subhdr_bg"],
+                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 10,
+                            "endRowIndex": grand_total_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 7,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 11,
+                            "endRowIndex": grand_total_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 1,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "horizontalAlignment": "CENTER",
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(horizontalAlignment,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 11,
+                            "endRowIndex": grand_total_row,
+                            "startColumnIndex": 3,
+                            "endColumnIndex": 4,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "TEXT"},
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 11,
+                            "endRowIndex": grand_total_row,
+                            "startColumnIndex": 4,
+                            "endColumnIndex": 7,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment,verticalAlignment)",
+                    }
+                },
+                # Individual Donations Section Banner + Header + Borders
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": tx_banner_row - 1,
+                            "endRowIndex": tx_banner_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {
+                                    "red": 0.90,
+                                    "green": 0.95,
+                                    "blue": 0.92,
+                                },
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 11,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": theme["banner_bg"],
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": tx_header_row - 1,
+                            "endRowIndex": tx_header_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["tblhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": tx_header_row - 1,
+                            "endRowIndex": tx_end_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                # Transactions currency & plain-text phone cols
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": tx_header_row,
+                            "endRowIndex": tx_end_row,
+                            "startColumnIndex": 4,
+                            "endColumnIndex": 6,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": tx_header_row,
+                            "endRowIndex": tx_end_row,
+                            "startColumnIndex": 15,
+                            "endColumnIndex": 16,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": tx_header_row,
+                            "endRowIndex": tx_end_row + 50,
+                            "startColumnIndex": 7,
+                            "endColumnIndex": 10,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {"numberFormat": {"type": "TEXT"}}
+                        },
+                        "fields": "userEnteredFormat.numberFormat",
+                    }
+                },
+                {
+                    "autoResizeDimensions": {
+                        "dimensions": {
+                            "sheetId": sheet_id,
+                            "dimension": "COLUMNS",
+                            "startIndex": 0,
+                            "endIndex": num_cols,
+                        }
+                    }
+                },
+            ]
+        )
+
+        # Method pills on individual account rows & provider subtotals
+        for r_idx, mk in account_rows:
+            p_style = _method_pill_style(mk.upper())
+            if p_style:
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": r_idx - 1,
+                                "endRowIndex": r_idx,
+                                "startColumnIndex": 1,
+                                "endColumnIndex": 2,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": p_style[0],
+                                    "textFormat": {
+                                        "bold": True,
+                                        "foregroundColor": p_style[1],
+                                    },
+                                    "horizontalAlignment": "CENTER",
+                                    "verticalAlignment": "MIDDLE",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)",
+                        }
+                    }
+                )
+        for r_idx in subtotal_rows:
+            requests.append(
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": r_idx - 1,
+                            "endRowIndex": r_idx,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 7,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {"red": 0.94, "green": 0.97, "blue": 0.99},
+                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
                 }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": tx_end_row + 10, "startColumnIndex": 0, "endColumnIndex": max(num_cols, 12)},
-                    "cell": {"userEnteredFormat": {"textFormat": {"fontFamily": "Roboto", "fontSize": 10}}},
-                    "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
-                }
-            },
-            # Heights: Banner 40, Subhdr 28, 6 KPIs 25, Spacer 14
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 0, "endIndex": 1}, "properties": {"pixelSize": 40}, "fields": "pixelSize"}},
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 1, "endIndex": 2}, "properties": {"pixelSize": 28}, "fields": "pixelSize"}},
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 2, "endIndex": 8}, "properties": {"pixelSize": 25}, "fields": "pixelSize"}},
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 8, "endIndex": 9}, "properties": {"pixelSize": 14}, "fields": "pixelSize"}},
-            # Per-account section heights
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 9, "endIndex": 11}, "properties": {"pixelSize": 28}, "fields": "pixelSize"}},
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 11, "endIndex": acct_total_row}, "properties": {"pixelSize": 25}, "fields": "pixelSize"}},
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": acct_total_row, "endIndex": acct_total_row + 1}, "properties": {"pixelSize": spacer_px}, "fields": "pixelSize"}},
-            # Transactions section heights
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": tx_banner_row - 1, "endIndex": tx_header_row}, "properties": {"pixelSize": 30}, "fields": "pixelSize"}},
-            {"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": tx_header_row, "endIndex": tx_end_row}, "properties": {"pixelSize": 26}, "fields": "pixelSize"}},
-            # Top Hero Banner & KPI Card
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "cell": {"userEnteredFormat": {"backgroundColor": theme["banner_bg"], "textFormat": {"bold": True, "fontSize": 13, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}}, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "cell": {"userEnteredFormat": {"backgroundColor": theme["subhdr_bg"], "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 0.08, "green": 0.16, "blue": 0.13}}, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 3, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "cell": {"userEnteredFormat": {"backgroundColor": theme["kpi_bg"], "textFormat": {"bold": True, "fontFamily": "Roboto"}}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat)",
-                }
-            },
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 8, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
-                    "innerHorizontal": border_soft, "innerVertical": border_soft,
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 8, "startColumnIndex": 1, "endColumnIndex": 2},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 8, "startColumnIndex": 3, "endColumnIndex": 4},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            # Per-Account Section Banner (Row 10), Header (Row 11), Total Row
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 9, "endRowIndex": 10, "startColumnIndex": 0, "endColumnIndex": 6},
-                    "cell": {"userEnteredFormat": {"backgroundColor": {"red": 0.90, "green": 0.95, "blue": 0.92}, "textFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto", "foregroundColor": theme["banner_bg"]}, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 10, "endRowIndex": 11, "startColumnIndex": 0, "endColumnIndex": 6},
-                    "cell": {"userEnteredFormat": {"backgroundColor": theme["tblhdr_bg"], "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}}, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": acct_total_row - 1, "endRowIndex": acct_total_row, "startColumnIndex": 0, "endColumnIndex": 6},
-                    "cell": {"userEnteredFormat": {"backgroundColor": theme["subhdr_bg"], "textFormat": {"bold": True, "fontFamily": "Roboto"}, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 10, "endRowIndex": acct_total_row, "startColumnIndex": 0, "endColumnIndex": 6},
-                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
-                    "innerHorizontal": border_soft, "innerVertical": border_soft,
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 11, "endRowIndex": acct_total_row, "startColumnIndex": 2, "endColumnIndex": 3},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
-                    "fields": "userEnteredFormat.numberFormat",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 11, "endRowIndex": acct_total_row, "startColumnIndex": 3, "endColumnIndex": 6},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            # Individual Donations Section Banner + Header + Borders
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": tx_banner_row - 1, "endRowIndex": tx_banner_row, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "cell": {"userEnteredFormat": {"backgroundColor": {"red": 0.90, "green": 0.95, "blue": 0.92}, "textFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto", "foregroundColor": theme["banner_bg"]}, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": tx_header_row - 1, "endRowIndex": tx_header_row, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "cell": {"userEnteredFormat": {"backgroundColor": theme["tblhdr_bg"], "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}}, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": tx_header_row - 1, "endRowIndex": tx_end_row, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
-                    "innerHorizontal": border_soft, "innerVertical": border_soft,
-                }
-            },
-            # Transactions currency & plain-text phone cols
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": tx_header_row, "endRowIndex": tx_end_row, "startColumnIndex": 4, "endColumnIndex": 6},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": tx_header_row, "endRowIndex": tx_end_row, "startColumnIndex": 15, "endColumnIndex": 16},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": tx_header_row, "endRowIndex": tx_end_row + 50, "startColumnIndex": 7, "endColumnIndex": 10},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
-                    "fields": "userEnteredFormat.numberFormat",
-                }
-            },
-            {
-                "autoResizeDimensions": {
-                    "dimensions": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": num_cols}
-                }
-            },
-        ])
+            )
+        for r_idx, mk in audit_rows_meta:
+            p_style = _method_pill_style(mk.upper())
+            if p_style:
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": r_idx - 1,
+                                "endRowIndex": r_idx,
+                                "startColumnIndex": 1,
+                                "endColumnIndex": 2,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": p_style[0],
+                                    "textFormat": {
+                                        "bold": True,
+                                        "foregroundColor": p_style[1],
+                                    },
+                                    "verticalAlignment": "MIDDLE",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                        }
+                    }
+                )
 
         # Method & Status pill badges on individual transaction rows
         for offset, row_vals in enumerate(tx_rows):
             r_idx = tx_header_row + offset
-            bg = {"red": 0.968, "green": 0.984, "blue": 0.996} if offset % 2 == 1 else {"red": 1.0, "green": 1.0, "blue": 1.0}
-            requests.append({
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": 0, "endColumnIndex": num_cols},
-                    "cell": {"userEnteredFormat": {"backgroundColor": bg, "verticalAlignment": "MIDDLE"}},
-                    "fields": "userEnteredFormat(backgroundColor,verticalAlignment)",
-                }
-            })
-            m_val = str(row_vals[3] if len(row_vals) > 3 else "").strip().upper()
-            m_badge = None
-            if "KBZ" in m_val:
-                m_badge = ({"red": 0.86, "green": 0.92, "blue": 0.996}, {"red": 0.12, "green": 0.25, "blue": 0.69})
-            elif "WAVE" in m_val:
-                m_badge = ({"red": 0.95, "green": 0.91, "blue": 1.0}, {"red": 0.42, "green": 0.13, "blue": 0.66})
-            elif "NUG" in m_val:
-                m_badge = ({"red": 0.996, "green": 0.95, "blue": 0.78}, {"red": 0.57, "green": 0.25, "blue": 0.05})
-            if m_badge:
-                requests.append({
+            bg = (
+                {"red": 0.968, "green": 0.984, "blue": 0.996}
+                if offset % 2 == 1
+                else {"red": 1.0, "green": 1.0, "blue": 1.0}
+            )
+            requests.append(
+                {
                     "repeatCell": {
-                        "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": 3, "endColumnIndex": 4},
-                        "cell": {"userEnteredFormat": {"backgroundColor": m_badge[0], "textFormat": {"bold": True, "foregroundColor": m_badge[1]}, "horizontalAlignment": "CENTER"}},
-                        "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": r_idx,
+                            "endRowIndex": r_idx + 1,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": num_cols,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": bg,
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,verticalAlignment)",
                     }
-                })
+                }
+            )
+            m_val = str(row_vals[3] if len(row_vals) > 3 else "").strip().upper()
+            m_badge = _method_pill_style(m_val)
+            if m_badge:
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": r_idx,
+                                "endRowIndex": r_idx + 1,
+                                "startColumnIndex": 3,
+                                "endColumnIndex": 4,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": m_badge[0],
+                                    "textFormat": {
+                                        "bold": True,
+                                        "foregroundColor": m_badge[1],
+                                    },
+                                    "horizontalAlignment": "CENTER",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                        }
+                    }
+                )
             st_val = str(row_vals[14] if len(row_vals) > 14 else "").strip().lower()
             st_badge = None
             if st_val == "confirmed":
-                st_badge = ({"red": 0.82, "green": 0.98, "blue": 0.90}, {"red": 0.02, "green": 0.37, "blue": 0.27})
+                st_badge = (
+                    {"red": 0.82, "green": 0.98, "blue": 0.90},
+                    {"red": 0.02, "green": 0.37, "blue": 0.27},
+                )
             elif st_val == "pending":
-                st_badge = ({"red": 0.99, "green": 0.95, "blue": 0.78}, {"red": 0.57, "green": 0.25, "blue": 0.05})
+                st_badge = (
+                    {"red": 0.99, "green": 0.95, "blue": 0.78},
+                    {"red": 0.57, "green": 0.25, "blue": 0.05},
+                )
             elif st_val == "rejected":
-                st_badge = ({"red": 0.99, "green": 0.89, "blue": 0.89}, {"red": 0.60, "green": 0.11, "blue": 0.11})
+                st_badge = (
+                    {"red": 0.99, "green": 0.89, "blue": 0.89},
+                    {"red": 0.60, "green": 0.11, "blue": 0.11},
+                )
             if st_badge:
-                requests.append({
-                    "repeatCell": {
-                        "range": {"sheetId": sheet_id, "startRowIndex": r_idx, "endRowIndex": r_idx + 1, "startColumnIndex": 14, "endColumnIndex": 15},
-                        "cell": {"userEnteredFormat": {"backgroundColor": st_badge[0], "textFormat": {"bold": True, "foregroundColor": st_badge[1]}, "horizontalAlignment": "CENTER"}},
-                        "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                requests.append(
+                    {
+                        "repeatCell": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": r_idx,
+                                "endRowIndex": r_idx + 1,
+                                "startColumnIndex": 14,
+                                "endColumnIndex": 15,
+                            },
+                            "cell": {
+                                "userEnteredFormat": {
+                                    "backgroundColor": st_badge[0],
+                                    "textFormat": {
+                                        "bold": True,
+                                        "foregroundColor": st_badge[1],
+                                    },
+                                    "horizontalAlignment": "CENTER",
+                                }
+                            },
+                            "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                        }
                     }
-                })
+                )
 
-        # Charts 1 & 2 (Top Summary Zone) + Chart 3 (Per-Account Horizontal Bar at H10)
+        # Charts 1 & 2 (Top Summary Zone) + Chart 3 (Audit Provider Totals at I10)
         for builder in _donation_chart_builders(tab_title):
             requests.append(builder(sheet_id))
-        if acct_count >= 1:
+        if audit_last_row >= audit_first_row:
             requests.append(
                 _basic_chart_req(
                     sheet_id=sheet_id,
-                    title=f"{tab_title} — Received per Account (Ks)",
+                    title=f"{tab_title} — Audit Totals by Provider (All Accounts Sum)",
                     chart_type="BAR",
-                    row_start=10,
-                    row_end=acct_end_row,
-                    domain_col=2,
+                    row_start=audit_first_row - 1,
+                    row_end=audit_last_row,
+                    domain_col=1,
                     series_specs=[
-                        (3, {"red": 0.14, "green": 0.52, "blue": 0.36}),
-                        (5, {"red": 0.92, "green": 0.58, "blue": 0.08}),
+                        (4, {"red": 0.14, "green": 0.52, "blue": 0.36}),
+                        (6, {"red": 0.92, "green": 0.58, "blue": 0.08}),
                     ],
                     anchor_row=9,
-                    anchor_col=7,
-                    width=440,
+                    anchor_col=8,
+                    width=450,
                     height=chart3_h,
-                    header_count=1,
+                    header_count=0,
                 )
             )
         ss.batch_update({"requests": requests})
     except Exception as e:
-        print(f"[sheets] _format_month_worksheet_with_accounts({tab_title}) skipped: {e}")
+        print(
+            f"[sheets] _format_month_worksheet_with_accounts({tab_title}) skipped: {e}"
+        )
 
 
 def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
@@ -2011,7 +3070,9 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
         ss = _get_spreadsheet()
         ws_don = _ensure_tab(_DONATIONS_SHEET, _DONATIONS_HEADERS)
         _ensure_donations_n_header(ws_don)
-        hdr_row, headers, all_rows = _read_table(ws_don, "Submitted At", _DONATIONS_HEADERS)
+        hdr_row, headers, all_rows = _read_table(
+            ws_don, "Submitted At", _DONATIONS_HEADERS
+        )
 
         by_method_num, by_class_method, _ = _build_accounts_lookup()
         month_records: list[dict] = []
@@ -2024,7 +3085,9 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
             if ym != (y, m):
                 continue
             # Ensure resolved/normalized receiving account in monthly table so SUMIFS matches per-account cleanly
-            _, _, canonical_to = _resolve_donation_recipient(rec, by_method_num, by_class_method)
+            _, _, canonical_to = _resolve_donation_recipient(
+                rec, by_method_num, by_class_method
+            )
             row_copy = [str(rec.get(h, "")) for h in _DONATIONS_HEADERS]
             if canonical_to and canonical_to != "Unspecified":
                 row_copy[8] = canonical_to
@@ -2032,78 +3095,234 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
             month_records.append(rec)
             month_data_rows.append(row_copy)
 
-        summary = _compute_monthly_summary_from_records(month_records, include_empty_configured=True)
+        summary = _compute_monthly_summary_from_records(
+            month_records, include_empty_configured=True
+        )
         acct_items = summary["by_account"]
-        if not acct_items:
-            acct_items = [{"method": "KBZ", "account_name": "No accounts yet", "account_number": "-", "confirmed_ks": 0, "confirmed_count": 0, "pending_ks": 0, "pending_count": 0}]
 
-        n_accts = len(acct_items)
-        # Rows 1-8 KPIs, Row 9 spacer, Row 10 section, Row 11 acct header, Rows 12..11+N accts,
-        # Row 12+N acct total, Row 13+N spacer, Row 14+N tx banner, Row 15+N tx header, Row 16+N tx start
-        tx_header_row = 15 + n_accts
+        # Build isolated provider sections: KBZPay accounts -> KBZPay Subtotal,
+        # WavePay accounts -> WavePay Subtotal, NUGPay accounts -> NUGPay Subtotal,
+        # followed by Final Audit Reconciliation (All KBZ + All Wave + All NUG -> Final Grand Total).
+        sections_order: list[tuple[str, list[dict]]] = []
+        for mk in ("KBZ", "Wave", "NUG"):
+            grp = [a for a in acct_items if a.get("method") == mk]
+            if not grp:
+                grp = [
+                    {
+                        "method": mk,
+                        "account_name": "No active account configured",
+                        "account_number": "-",
+                        "confirmed_ks": 0,
+                        "confirmed_count": 0,
+                        "pending_ks": 0,
+                        "pending_count": 0,
+                        "_placeholder": True,
+                    }
+                ]
+            sections_order.append((mk, grp))
+        extra_grp = [a for a in acct_items if a.get("method") not in ("KBZ", "Wave", "NUG")]
+        if extra_grp:
+            sections_order.append(("Other", extra_grp))
+
+        total_block_rows = (
+            sum(len(grp) + 1 for _, grp in sections_order)
+            + 1  # audit banner
+            + len(sections_order)
+            + 1  # final grand total row
+        )
+        tx_header_row = 11 + total_block_rows + 3  # +spacer +tx_banner +tx_header
         tx_start = tx_header_row + 1
 
-        acct_table_rows: list[list[str]] = []
-        for i, a in enumerate(acct_items):
-            r_num = 12 + i
-            mk = a["method"]
-            acct_table_rows.append([
-                _method_display_name(mk),
-                a.get("account_name", "") or "-",
-                a.get("account_number", "-"),
-                f'=SUMIFS(P{tx_start}:P, D{tx_start}:D, "{mk}*", I{tx_start}:I, C{r_num}, O{tx_start}:O, "Confirmed")',
-                f'=COUNTIFS(D{tx_start}:D, "{mk}*", I{tx_start}:I, C{r_num}, O{tx_start}:O, "Confirmed")',
-                f'=SUMIFS(E{tx_start}:E, D{tx_start}:D, "{mk}*", I{tx_start}:I, C{r_num}, O{tx_start}:O, "Pending")',
-            ])
+        acct_section_rows: list[list[str]] = []
+        account_rows_meta: list[tuple[int, str]] = []
+        subtotal_rows_meta: list[tuple[int, str, int]] = []
+        cur_r = 12
 
-        acct_end_row = 11 + n_accts
+        for mk, grp in sections_order:
+            start_r = cur_r
+            logo_f = _method_logo_formula(mk)
+            disp_mk = _method_display_name(mk)
+            for a in grp:
+                crit_m = f'D{tx_start}:D, "{mk}*", ' if mk != "Other" else ""
+                acct_section_rows.append(
+                    [
+                        logo_f,
+                        disp_mk,
+                        a.get("account_name", "") or "-",
+                        a.get("account_number", "-"),
+                        f'=SUMIFS(P{tx_start}:P, {crit_m}I{tx_start}:I, D{cur_r}, O{tx_start}:O, "Confirmed")',
+                        f'=COUNTIFS({crit_m}I{tx_start}:I, D{cur_r}, O{tx_start}:O, "Confirmed")',
+                        f'=SUMIFS(E{tx_start}:E, {crit_m}I{tx_start}:I, D{cur_r}, O{tx_start}:O, "Pending")',
+                    ]
+                )
+                account_rows_meta.append((cur_r, mk))
+                cur_r += 1
+            end_r = cur_r - 1
+            real_cnt = sum(1 for a in grp if not a.get("_placeholder"))
+            acct_section_rows.append(
+                [
+                    logo_f,
+                    f"{_method_badge_prefix(mk)} {disp_mk} Subtotal",
+                    f"{real_cnt} account(s)",
+                    f"ALL {disp_mk}",
+                    f"=SUM(E{start_r}:E{end_r})",
+                    f"=SUM(F{start_r}:F{end_r})",
+                    f"=SUM(G{start_r}:G{end_r})",
+                ]
+            )
+            subtotal_rows_meta.append((cur_r, mk, real_cnt))
+            cur_r += 1
+
+        audit_banner_row = cur_r
+        acct_section_rows.append(
+            [
+                f"🧾 FINAL AUDIT RECONCILIATION — Provider Totals & Grand Total ({tab_title})",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ]
+        )
+        cur_r += 1
+
+        audit_first_row = cur_r
+        audit_rows_meta: list[tuple[int, str]] = []
+        for sub_r, mk, real_cnt in subtotal_rows_meta:
+            disp_mk = _method_display_name(mk)
+            acct_section_rows.append(
+                [
+                    _method_logo_formula(mk),
+                    f"{_method_badge_prefix(mk)} All {disp_mk} Accounts Sum",
+                    f"{real_cnt} account(s)",
+                    f"{disp_mk} Total",
+                    f"=E{sub_r}",
+                    f"=F{sub_r}",
+                    f"=G{sub_r}",
+                ]
+            )
+            audit_rows_meta.append((cur_r, mk))
+            cur_r += 1
+        audit_last_row = cur_r - 1
+
+        grand_total_row = cur_r
+        acct_section_rows.append(
+            [
+                "✅",
+                "💰 FINAL GRAND TOTAL (All KBZ + Wave + NUG)",
+                "",
+                "AUDIT TOTAL",
+                f"=SUM(E{audit_first_row}:E{audit_last_row})",
+                f"=SUM(F{audit_first_row}:F{audit_last_row})",
+                f"=SUM(G{audit_first_row}:G{audit_last_row})",
+            ]
+        )
+
         now_str = now.strftime("%Y-%m-%d %I:%M:%S %p MMT")
-        grid: list[list[str]] = [
-            [f"📊 Monthly Donation Report — {tab_title}", "Time Zone: MMT (UTC+6:30)", "", "Last Synced", now_str],
-            ["Summary Category", "Value / Total", "Unit", "Count / Details", "Description"],
-        ] + _donation_summary_rows(tx_start) + [
-            [""],
-            [f"🏦 Receiving Account Breakdown — KBZPay / WavePay / NUGPay ({tab_title})"],
-            ["Payment Method", "Account Holder Name", "Account Number / ID", "Confirmed Total (Ks)", "Confirmed Count", "Pending (Ks)"],
-        ] + acct_table_rows + [
-            ["ALL ACCOUNTS TOTAL", "", "", f"=SUM(D12:D{acct_end_row})", f"=SUM(E12:E{acct_end_row})", f"=SUM(F12:F{acct_end_row})"],
-            [""],
-            [f"📋 Individual Donation Transactions — {tab_title}"],
-            list(_DONATIONS_HEADERS),
-        ] + month_data_rows
+        grid: list[list[str]] = (
+            [
+                [
+                    f"🏛️ Monthly Donation Report — {tab_title}",
+                    "Time Zone: MMT (UTC+6:30)",
+                    "",
+                    "Last Synced",
+                    now_str,
+                ],
+                [
+                    "Summary Category",
+                    "Value / Total",
+                    "Unit",
+                    "Count / Details",
+                    "Description",
+                ],
+            ]
+            + _donation_summary_rows(tx_start)
+            + [
+                [""],
+                [
+                    f"🏦 Receiving Account Breakdown — Isolated by Provider ({tab_title})"
+                ],
+                [
+                    "Logo",
+                    "Payment Method",
+                    "Account Holder Name",
+                    "Account Number / ID",
+                    "Confirmed Total (Ks)",
+                    "Confirmed Count",
+                    "Pending (Ks)",
+                ],
+            ]
+            + acct_section_rows
+            + [
+                [""],
+                [f"📋 Individual Donation Transactions — {tab_title}"],
+                list(_DONATIONS_HEADERS),
+            ]
+            + month_data_rows
+        )
 
         created = False
         try:
             ws_m = ss.worksheet(tab_title)
         except gspread.WorksheetNotFound:
-            ws_m = ss.add_worksheet(title=tab_title, rows=max(200, len(grid) + 50), cols=len(_DONATIONS_HEADERS))
+            ws_m = ss.add_worksheet(
+                title=tab_title,
+                rows=max(200, len(grid) + 50),
+                cols=len(_DONATIONS_HEADERS),
+            )
             created = True
 
-        if getattr(ws_m, "col_count", len(_DONATIONS_HEADERS)) < len(_DONATIONS_HEADERS):
+        if getattr(ws_m, "col_count", len(_DONATIONS_HEADERS)) < len(
+            _DONATIONS_HEADERS
+        ):
             ws_m.add_cols(len(_DONATIONS_HEADERS) - ws_m.col_count)
 
-        # Pre-set TEXT format on Account ID col C (11..acct_end) and tx From/To/TX cols H:J before USER_ENTERED
+        # Pre-set TEXT format on Account ID col D (12..grand_total) and tx From/To/TX cols H:J before USER_ENTERED
         sheet_id = getattr(ws_m, "id", None)
         if sheet_id is not None and hasattr(ss, "batch_update"):
             try:
-                ss.batch_update({
-                    "requests": [
-                        {
-                            "repeatCell": {
-                                "range": {"sheetId": sheet_id, "startRowIndex": 11, "endRowIndex": acct_end_row + 1, "startColumnIndex": 2, "endColumnIndex": 3},
-                                "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
-                                "fields": "userEnteredFormat.numberFormat",
-                            }
-                        },
-                        {
-                            "repeatCell": {
-                                "range": {"sheetId": sheet_id, "startRowIndex": tx_header_row, "endRowIndex": tx_header_row + max(len(month_data_rows), 20), "startColumnIndex": 7, "endColumnIndex": 10},
-                                "cell": {"userEnteredFormat": {"numberFormat": {"type": "TEXT"}}},
-                                "fields": "userEnteredFormat.numberFormat",
-                            }
-                        },
-                    ]
-                })
+                ss.batch_update(
+                    {
+                        "requests": [
+                            {
+                                "repeatCell": {
+                                    "range": {
+                                        "sheetId": sheet_id,
+                                        "startRowIndex": 11,
+                                        "endRowIndex": grand_total_row,
+                                        "startColumnIndex": 3,
+                                        "endColumnIndex": 4,
+                                    },
+                                    "cell": {
+                                        "userEnteredFormat": {
+                                            "numberFormat": {"type": "TEXT"}
+                                        }
+                                    },
+                                    "fields": "userEnteredFormat.numberFormat",
+                                }
+                            },
+                            {
+                                "repeatCell": {
+                                    "range": {
+                                        "sheetId": sheet_id,
+                                        "startRowIndex": tx_header_row,
+                                        "endRowIndex": tx_header_row
+                                        + max(len(month_data_rows), 20),
+                                        "startColumnIndex": 7,
+                                        "endColumnIndex": 10,
+                                    },
+                                    "cell": {
+                                        "userEnteredFormat": {
+                                            "numberFormat": {"type": "TEXT"}
+                                        }
+                                    },
+                                    "fields": "userEnteredFormat.numberFormat",
+                                }
+                            },
+                        ]
+                    }
+                )
             except Exception:
                 pass
 
@@ -2120,13 +3339,28 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
             ss=ss,
             ws=ws_m,
             tab_title=tab_title,
-            acct_count=n_accts,
             tx_header_row=tx_header_row,
             tx_rows=month_data_rows,
+            row_styles={
+                "account_rows": account_rows_meta,
+                "subtotal_rows": [r for r, _, _ in subtotal_rows_meta],
+                "audit_banner_row": audit_banner_row,
+                "audit_first_row": audit_first_row,
+                "audit_last_row": audit_last_row,
+                "audit_rows_meta": audit_rows_meta,
+                "grand_total_row": grand_total_row,
+            },
         )
         _ensured_month_tabs.add(tab_title)
 
-        summary.update({"tab_title": tab_title, "month": prefix, "created": created, "row_count": len(month_data_rows)})
+        summary.update(
+            {
+                "tab_title": tab_title,
+                "month": prefix,
+                "created": created,
+                "row_count": len(month_data_rows),
+            }
+        )
         return summary
     except Exception as e:
         print(f"[sheets] sync_month_sheet({tab_title}) failed: {e}")
@@ -2146,7 +3380,9 @@ def decorate_all_sheets() -> list[str]:
     # 1. Master Donations (Start to End, 18 cols, same KPI layout as monthly tabs)
     ws_don = _ensure_tab(_DONATIONS_SHEET, _DONATIONS_HEADERS)
     _ensure_donations_n_header(ws_don)
-    d_hdr_row, d_headers, d_rows = _read_table(ws_don, "Submitted At", _DONATIONS_HEADERS)
+    d_hdr_row, d_headers, d_rows = _read_table(
+        ws_don, "Submitted At", _DONATIONS_HEADERS
+    )
     don_data = []
     for idx, r in enumerate(d_rows[d_hdr_row:], start=d_hdr_row + 1):
         if not any(str(c).strip() for c in r):
@@ -2154,12 +3390,17 @@ def decorate_all_sheets() -> list[str]:
         rec = _row_to_donation_dict(d_headers, r, row_num=idx)
         don_data.append([str(rec.get(h, "")) for h in _DONATIONS_HEADERS])
     _write_decorated_tab(
-        ss, _DONATIONS_SHEET,
-        "📊 All-Time Donation Ledger — Donations (Start to End)",
+        ss,
+        _DONATIONS_SHEET,
+        "🏛️ All-Time Donation Ledger — Donations (Start to End)",
         _donation_summary_rows(11),
-        _DONATIONS_HEADERS, don_data,
-        theme=_THEME_EMERALD, status_col_idx=14, method_col_idx=3,
-        currency_cols=(4, 5, 15), plain_text_cols=(7, 8, 9),
+        _DONATIONS_HEADERS,
+        don_data,
+        theme=_THEME_EMERALD,
+        status_col_idx=14,
+        method_col_idx=3,
+        currency_cols=(4, 5, 15),
+        plain_text_cols=(7, 8, 9),
         chart_builders=_donation_chart_builders("All-Time"),
         min_rows=1000,
     )
@@ -2181,15 +3422,37 @@ def decorate_all_sheets() -> list[str]:
     adm_recs = _table_records(ws_adm, "Admin User ID", _ADMINS_HEADERS)
     adm_data = [[str(r.get(h, "")) for h in _ADMINS_HEADERS] for r in adm_recs]
     _write_decorated_tab(
-        ss, _ADMINS_SHEET,
+        ss,
+        _ADMINS_SHEET,
         "👨‍💼 Authorized Administrators Directory — Admins",
         [
-            ["👨‍💼 Active Admins", '=COUNTIF(E8:E, "active")', "Admins", "100%", "Authorized to verify & broadcast"],
-            ["⭐ Super Admins", '=COUNTIF(D8:D, "Super Admin")', "Admins", "", "ENV ADMIN_IDS"],
-            ["📋 Total Listed Rows", '=COUNTA(A8:A)', "Rows", "", "Total entries in directory"],
+            [
+                "👨‍💼 Active Admins",
+                '=COUNTIF(E8:E, "active")',
+                "Admins",
+                "100%",
+                "Authorized to verify & broadcast",
+            ],
+            [
+                "⭐ Super Admins",
+                '=COUNTIF(D8:D, "Super Admin")',
+                "Admins",
+                "",
+                "ENV ADMIN_IDS",
+            ],
+            [
+                "📋 Total Listed Rows",
+                "=COUNTA(A8:A)",
+                "Rows",
+                "",
+                "Total entries in directory",
+            ],
         ],
-        _ADMINS_HEADERS, adm_data,
-        theme=_THEME_TEAL, status_col_idx=4, plain_text_cols=(0,),
+        _ADMINS_HEADERS,
+        adm_data,
+        theme=_THEME_TEAL,
+        status_col_idx=4,
+        plain_text_cols=(0,),
     )
     decorated.append(_ADMINS_SHEET)
 
@@ -2204,16 +3467,44 @@ def decorate_all_sheets() -> list[str]:
         row_vals[4] = _normalize_myanmar_phone_display(row_vals[4])
         acc_data.append(row_vals)
     _write_decorated_tab(
-        ss, _ACCOUNTS_SHEET,
+        ss,
+        _ACCOUNTS_SHEET,
         "💳 Class Payment Accounts Directory — Payment Accounts",
         [
-            ["🏫 Active Classes Shown to Students", '=COUNTIF(H9:H, TRUE)', "Classes", '=COUNTA(A9:A)', "Classes listed in Student flow"],
-            ["💙 KBZPay Configured", '=COUNTA(C9:C)', "Accounts", "", "Classes accepting KBZPay"],
-            ["💜 WavePay Configured", '=COUNTA(E9:E)', "Accounts", "", "Classes accepting WavePay"],
-            ["🟡 NUGPay Configured", '=COUNTA(G9:G)', "Accounts", "", "Classes accepting NUGPay"],
+            [
+                "🏫 Active Classes Shown to Students",
+                "=COUNTIF(H9:H, TRUE)",
+                "Classes",
+                "=COUNTA(A9:A)",
+                "Classes listed in Student flow",
+            ],
+            [
+                "🟦 KBZPay Configured",
+                "=COUNTA(C9:C)",
+                "Accounts",
+                "",
+                "Classes accepting KBZPay",
+            ],
+            [
+                "🟨 WavePay Configured",
+                "=COUNTA(E9:E)",
+                "Accounts",
+                "",
+                "Classes accepting WavePay",
+            ],
+            [
+                "🔷 NUGPay Configured",
+                "=COUNTA(G9:G)",
+                "Accounts",
+                "",
+                "Classes accepting NUGPay",
+            ],
         ],
-        _ACCOUNTS_HEADERS, acc_data,
-        theme=_THEME_NAVY, status_col_idx=7, plain_text_cols=(2, 4, 6),
+        _ACCOUNTS_HEADERS,
+        acc_data,
+        theme=_THEME_NAVY,
+        status_col_idx=7,
+        plain_text_cols=(2, 4, 6),
         chart_builders=[
             lambda sid: _basic_chart_req(
                 sheet_id=sid,
@@ -2238,14 +3529,29 @@ def decorate_all_sheets() -> list[str]:
     usr_recs = _table_records(ws_usr, "User ID", _USERS_HEADERS)
     usr_data = [[str(r.get(h, "")) for h in _USERS_HEADERS] for r in usr_recs]
     _write_decorated_tab(
-        ss, _USERS_SHEET,
+        ss,
+        _USERS_SHEET,
         "👥 Registered Bot Users & Sessions — Users",
         [
-            ["👥 Total Registered Users", '=COUNTA(A7:A)', "Users", "", "Available for DM broadcast"],
-            ["🔄 Active Donation Sessions", '=COUNTA(D7:D)', "Sessions", "", "Live step state backup"],
+            [
+                "👥 Total Registered Users",
+                "=COUNTA(A7:A)",
+                "Users",
+                "",
+                "Available for DM broadcast",
+            ],
+            [
+                "🔄 Active Donation Sessions",
+                "=COUNTA(D7:D)",
+                "Sessions",
+                "",
+                "Live step state backup",
+            ],
         ],
-        _USERS_HEADERS, usr_data,
-        theme=_THEME_TEAL, plain_text_cols=(0,),
+        _USERS_HEADERS,
+        usr_data,
+        theme=_THEME_TEAL,
+        plain_text_cols=(0,),
     )
     decorated.append(_USERS_SHEET)
 
@@ -2254,16 +3560,44 @@ def decorate_all_sheets() -> list[str]:
     ch_recs = _table_records(ws_ch, "Chat ID", _CHATS_HEADERS)
     ch_data = [[str(r.get(h, "")) for h in _CHATS_HEADERS] for r in ch_recs]
     _write_decorated_tab(
-        ss, _CHATS_SHEET,
+        ss,
+        _CHATS_SHEET,
         "🛡️ Protected K-12 Groups & Channels — Monitored Chats",
         [
-            ["🛡️ Active Protected Chats", '=COUNTIF(D9:D, "active")', "Chats", '=COUNTA(A9:A)', "K-12 protection enabled"],
-            ["📚 Grade Level (Primary/Middle/High)", '=COUNTIF(F9:F, "Primary")+COUNTIF(F9:F, "Middle")+COUNTIF(F9:F, "High")', "Chats", "", "Grade-targeted groups/channels"],
-            ["🏫 Schoolwide Chats", '=COUNTIF(F9:F, "Schoolwide")', "Chats", "", "Schoolwide announcements"],
-            ["👩‍🏫 Teachers Chats", '=COUNTIF(F9:F, "Teachers")', "Chats", "", "Teacher groups/channels"],
+            [
+                "🛡️ Active Protected Chats",
+                '=COUNTIF(D9:D, "active")',
+                "Chats",
+                "=COUNTA(A9:A)",
+                "K-12 protection enabled",
+            ],
+            [
+                "📚 Grade Level (Primary/Middle/High)",
+                '=COUNTIF(F9:F, "Primary")+COUNTIF(F9:F, "Middle")+COUNTIF(F9:F, "High")',
+                "Chats",
+                "",
+                "Grade-targeted groups/channels",
+            ],
+            [
+                "🏫 Schoolwide Chats",
+                '=COUNTIF(F9:F, "Schoolwide")',
+                "Chats",
+                "",
+                "Schoolwide announcements",
+            ],
+            [
+                "👩‍🏫 Teachers Chats",
+                '=COUNTIF(F9:F, "Teachers")',
+                "Chats",
+                "",
+                "Teacher groups/channels",
+            ],
         ],
-        _CHATS_HEADERS, ch_data,
-        theme=_THEME_NAVY, status_col_idx=3, plain_text_cols=(0,),
+        _CHATS_HEADERS,
+        ch_data,
+        theme=_THEME_NAVY,
+        status_col_idx=3,
+        plain_text_cols=(0,),
         chart_builders=[
             lambda sid: _pie_chart_req(
                 sheet_id=sid,
@@ -2286,13 +3620,27 @@ def decorate_all_sheets() -> list[str]:
     ms_recs = _table_records(ws_ms, "Chat ID", _MOD_SETTINGS_HEADERS)
     ms_data = [[str(r.get(h, "")) for h in _MOD_SETTINGS_HEADERS] for r in ms_recs]
     _write_decorated_tab(
-        ss, _MOD_SETTINGS_SHEET,
+        ss,
+        _MOD_SETTINGS_SHEET,
         "⚙️ K-12 Safety Policy Overrides — Moderation Settings",
         [
-            ["⚙️ Configured Rule Rows", '=COUNTA(A7:A)', "Rules", "", "GLOBAL or per-chat policies"],
-            ["📄 Homework Mode Enabled", '=COUNTIF(I7:I, TRUE)', "Active", "", "Allows clean homework PDFs & photos"],
+            [
+                "⚙️ Configured Rule Rows",
+                "=COUNTA(A7:A)",
+                "Rules",
+                "",
+                "GLOBAL or per-chat policies",
+            ],
+            [
+                "📄 Homework Mode Enabled",
+                "=COUNTIF(I7:I, TRUE)",
+                "Active",
+                "",
+                "Allows clean homework PDFs & photos",
+            ],
         ],
-        _MOD_SETTINGS_HEADERS, ms_data,
+        _MOD_SETTINGS_HEADERS,
+        ms_data,
         theme=_THEME_NAVY,
     )
     decorated.append(_MOD_SETTINGS_SHEET)
@@ -2302,16 +3650,43 @@ def decorate_all_sheets() -> list[str]:
     ml_recs = _table_records(ws_ml, "Timestamp", _MOD_LOGS_HEADERS)
     ml_data = [[str(r.get(h, "")) for h in _MOD_LOGS_HEADERS] for r in ml_recs]
     _write_decorated_tab(
-        ss, _MOD_LOGS_SHEET,
+        ss,
+        _MOD_LOGS_SHEET,
         "📜 K-12 Security Audit Trail — Moderation Logs",
         [
-            ["📜 Total Logged Violations", '=COUNTA(A9:A)', "Events", "", "All blocked/muted incidents"],
-            ["🔗 Non-Admin Links Blocked", '=COUNTIF(F9:F, "link")', "Events", "", "Unauthorized URLs removed"],
-            ["🤬 Harassment / Slurs Blocked", '=COUNTIF(F9:F, "harassment")', "Events", "", "EN + MM toxic messages removed"],
-            ["🔞 NSFW Media Blocked", '=COUNTIF(F9:F, "nsfw_media")', "Events", "", "Explicit media removed"],
+            [
+                "📜 Total Logged Violations",
+                "=COUNTA(A9:A)",
+                "Events",
+                "",
+                "All blocked/muted incidents",
+            ],
+            [
+                "🔗 Non-Admin Links Blocked",
+                '=COUNTIF(F9:F, "link")',
+                "Events",
+                "",
+                "Unauthorized URLs removed",
+            ],
+            [
+                "🤬 Harassment / Slurs Blocked",
+                '=COUNTIF(F9:F, "harassment")',
+                "Events",
+                "",
+                "EN + MM toxic messages removed",
+            ],
+            [
+                "🔞 NSFW Media Blocked",
+                '=COUNTIF(F9:F, "nsfw_media")',
+                "Events",
+                "",
+                "Explicit media removed",
+            ],
         ],
-        _MOD_LOGS_HEADERS, ml_data,
-        theme=_THEME_NAVY, plain_text_cols=(1, 3),
+        _MOD_LOGS_HEADERS,
+        ml_data,
+        theme=_THEME_NAVY,
+        plain_text_cols=(1, 3),
         chart_builders=[
             lambda sid: _basic_chart_req(
                 sheet_id=sid,
@@ -2336,16 +3711,91 @@ def decorate_all_sheets() -> list[str]:
     set_recs = _table_records(ws_set, "Key", _SETTINGS_HEADERS)
     set_data = [[str(r.get(h, "")) for h in _SETTINGS_HEADERS] for r in set_recs]
     _write_decorated_tab(
-        ss, _SETTINGS_SHEET,
+        ss,
+        _SETTINGS_SHEET,
         "🔧 Bot Messages & Custom Keywords — Settings",
         [
-            ["🔧 Total Setting Keys", '=COUNTA(A7:A)', "Keys", "", "Runtime bot configuration"],
-            ["🚫 Banned Keywords Status", '=IF(COUNTIF(A7:A, "mod_banned_words")>0, "Configured", "Default")', "Status", "", "Custom moderation keywords"],
+            [
+                "🔧 Total Setting Keys",
+                "=COUNTA(A7:A)",
+                "Keys",
+                "",
+                "Runtime bot configuration",
+            ],
+            [
+                "🚫 Banned Keywords Status",
+                '=IF(COUNTIF(A7:A, "mod_banned_words")>0, "Configured", "Default")',
+                "Status",
+                "",
+                "Custom moderation keywords",
+            ],
         ],
-        _SETTINGS_HEADERS, set_data,
+        _SETTINGS_HEADERS,
+        set_data,
         theme=_THEME_TEAL,
     )
     decorated.append(_SETTINGS_SHEET)
+
+    # 9b. Admin Logs Tab (header row 8, data row 9+)
+    ws_al = _ensure_tab(_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS)
+    al_recs = _table_records(ws_al, "Timestamp", _ADMIN_LOGS_HEADERS)
+    al_data = [[str(r.get(h, "")) for h in _ADMIN_LOGS_HEADERS] for r in al_recs]
+    _write_decorated_tab(
+        ss,
+        _ADMIN_LOGS_SHEET,
+        "🗂️ Administrator Audit Trail — Admin Logs",
+        [
+            [
+                "🗂️ Total Admin Actions",
+                "=COUNTA(A9:A)",
+                "Actions",
+                "",
+                "All logged administrator operations",
+            ],
+            [
+                "✅ Donations Verified / Rejected",
+                '=COUNTIF(D9:D, "*DONATION*")',
+                "Actions",
+                "",
+                "Approve / Edit+Approve / Reject",
+            ],
+            [
+                "📢 Broadcasts Sent",
+                '=COUNTIF(D9:D, "BROADCAST")',
+                "Broadcasts",
+                "",
+                "Schoolwide / Category / DM broadcasts",
+            ],
+            [
+                "🛡️ Groups & System Actions",
+                '=COUNTIF(D9:D, "*CHAT*")+COUNTIF(D9:D, "*SYNC*")+COUNTIF(D9:D, "*UNMUTE*")',
+                "Actions",
+                "",
+                "Chats, Sheets Sync, Unmute & Annual",
+            ],
+        ],
+        _ADMIN_LOGS_HEADERS,
+        al_data,
+        theme=_THEME_NAVY,
+        plain_text_cols=(1,),
+        chart_builders=[
+            lambda sid: _basic_chart_req(
+                sheet_id=sid,
+                title="Admin Audit Activity Overview",
+                chart_type="BAR",
+                row_start=3,
+                row_end=6,
+                domain_col=0,
+                series_specs=[(1, {"red": 0.16, "green": 0.28, "blue": 0.48})],
+                anchor_row=0,
+                anchor_col=6,
+                width=380,
+                height=195,
+                header_count=0,
+            )
+        ],
+    )
+    decorated.append(_ADMIN_LOGS_SHEET)
 
     return decorated
 
@@ -2353,8 +3803,18 @@ def decorate_all_sheets() -> list[str]:
 # ─── Annual Sheet & Yearly Rollover After December 30 ("2026 Annual") ─────────
 
 _MONTH_NAMES_LONG = [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ]
 
 
@@ -2390,287 +3850,552 @@ def _format_annual_worksheet(
         return
 
     theme = _THEME_GOLD_EXEC
-    border_soft = {"style": "SOLID", "color": {"red": 0.82, "green": 0.87, "blue": 0.85}}
+    border_soft = {
+        "style": "SOLID",
+        "color": {"red": 0.82, "green": 0.87, "blue": 0.85},
+    }
     border_card = {"style": "SOLID_MEDIUM", "color": theme["banner_bg"]}
     class_end_row = 28 + max(class_count, 1)  # header row 28 (1-based) + data rows
 
     try:
         requests = _existing_chart_delete_requests(ss, sheet_id)
-        requests.extend([
-            {
-                "updateSheetProperties": {
-                    "properties": {
-                        "sheetId": sheet_id,
-                        "tabColor": theme["tab_color"],
-                        "gridProperties": {"hideGridlines": True, "frozenRowCount": 1},
-                    },
-                    "fields": "tabColor,gridProperties.hideGridlines,gridProperties.frozenRowCount",
-                }
-            },
-            # Global typography
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": class_end_row + 15, "startColumnIndex": 0, "endColumnIndex": 18},
-                    "cell": {"userEnteredFormat": {"textFormat": {"fontFamily": "Roboto", "fontSize": 10}}},
-                    "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
-                }
-            },
-            # Heights
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
-                    "properties": {"pixelSize": 42},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 1, "endIndex": 8},
-                    "properties": {"pixelSize": 25},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 10, "endIndex": 12},
-                    "properties": {"pixelSize": 30},
-                    "fields": "pixelSize",
-                }
-            },
-            {
-                "updateDimensionProperties": {
-                    "range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": 12, "endIndex": 25},
-                    "properties": {"pixelSize": 24},
-                    "fields": "pixelSize",
-                }
-            },
-            # Row 1 Hero Banner
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 8},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["banner_bg"],
-                            "textFormat": {"bold": True, "fontSize": 13, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
-                            "verticalAlignment": "MIDDLE",
+        requests.extend(
+            [
+                {
+                    "updateSheetProperties": {
+                        "properties": {
+                            "sheetId": sheet_id,
+                            "tabColor": theme["tab_color"],
+                            "gridProperties": {
+                                "hideGridlines": True,
+                                "frozenRowCount": 1,
+                            },
+                        },
+                        "fields": "tabColor,gridProperties.hideGridlines,gridProperties.frozenRowCount",
+                    }
+                },
+                # Global typography
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 0,
+                            "endRowIndex": class_end_row + 15,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 18,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "textFormat": {"fontFamily": "Roboto", "fontSize": 10}
+                            }
+                        },
+                        "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                    }
+                },
+                # Heights
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 0,
+                            "endIndex": 1,
+                        },
+                        "properties": {"pixelSize": 42},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 1,
+                            "endIndex": 8,
+                        },
+                        "properties": {"pixelSize": 28},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 10,
+                            "endIndex": 12,
+                        },
+                        "properties": {"pixelSize": 30},
+                        "fields": "pixelSize",
+                    }
+                },
+                {
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "dimension": "ROWS",
+                            "startIndex": 12,
+                            "endIndex": 25,
+                        },
+                        "properties": {"pixelSize": 24},
+                        "fields": "pixelSize",
+                    }
+                },
+                # Row 1 Hero Banner
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 0,
+                            "endRowIndex": 1,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 8,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["banner_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 13,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                # KPI Subheader Row 2 & Mini Method Header G2:H2
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 2,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["subhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 0.10,
+                                        "green": 0.14,
+                                        "blue": 0.10,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 2,
+                            "startColumnIndex": 5,
+                            "endColumnIndex": 8,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["subhdr_bg"],
+                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 5,
+                            "startColumnIndex": 5,
+                            "endColumnIndex": 6,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "horizontalAlignment": "CENTER",
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(horizontalAlignment,verticalAlignment)",
+                    }
+                },
+                # Highlight Hero KPI Row 3
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 2,
+                            "endRowIndex": 3,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["kpi_bg"],
+                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat)",
+                    }
+                },
+                # KPI & Method Mini-table Borders
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 8,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 5,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 1,
+                            "endRowIndex": 5,
+                            "startColumnIndex": 5,
+                            "endColumnIndex": 8,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                # Section Headers Row 11 & Row 27
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 10,
+                            "endRowIndex": 11,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 8,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {
+                                    "red": 0.90,
+                                    "green": 0.95,
+                                    "blue": 0.92,
+                                },
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 11,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": theme["banner_bg"],
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 26,
+                            "endRowIndex": 27,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 3,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {
+                                    "red": 0.90,
+                                    "green": 0.95,
+                                    "blue": 0.92,
+                                },
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontSize": 11,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": theme["banner_bg"],
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                # Table Headers Row 12 (Months) & Row 28 (Classes)
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 11,
+                            "endRowIndex": 12,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 8,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["tblhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 27,
+                            "endRowIndex": 28,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 3,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": theme["tblhdr_bg"],
+                                "textFormat": {
+                                    "bold": True,
+                                    "fontFamily": "Roboto",
+                                    "foregroundColor": {
+                                        "red": 1,
+                                        "green": 1,
+                                        "blue": 1,
+                                    },
+                                },
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                # ANNUAL TOTAL Row 25
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 24,
+                            "endRowIndex": 25,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 8,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {
+                                    "red": 0.85,
+                                    "green": 0.94,
+                                    "blue": 0.89,
+                                },
+                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "verticalAlignment": "MIDDLE",
+                            }
+                        },
+                        "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+                    }
+                },
+                # Monthly & Class Table Borders
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 11,
+                            "endRowIndex": 25,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 8,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                {
+                    "updateBorders": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 27,
+                            "endRowIndex": class_end_row,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 3,
+                        },
+                        "top": border_card,
+                        "bottom": border_card,
+                        "left": border_card,
+                        "right": border_card,
+                        "innerHorizontal": border_soft,
+                        "innerVertical": border_soft,
+                    }
+                },
+                # Number formatting (#,##0 & %)
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 2,
+                            "endRowIndex": 8,
+                            "startColumnIndex": 1,
+                            "endColumnIndex": 2,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 3,
+                            "endRowIndex": 6,
+                            "startColumnIndex": 3,
+                            "endColumnIndex": 4,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "PERCENT", "pattern": "0.0%"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 2,
+                            "endRowIndex": 5,
+                            "startColumnIndex": 7,
+                            "endColumnIndex": 8,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 12,
+                            "endRowIndex": 25,
+                            "startColumnIndex": 1,
+                            "endColumnIndex": 8,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": sheet_id,
+                            "startRowIndex": 28,
+                            "endRowIndex": class_end_row,
+                            "startColumnIndex": 1,
+                            "endColumnIndex": 3,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "numberFormat": {"type": "NUMBER", "pattern": "#,##0"},
+                                "horizontalAlignment": "RIGHT",
+                            }
+                        },
+                        "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+                    }
+                },
+                {
+                    "autoResizeDimensions": {
+                        "dimensions": {
+                            "sheetId": sheet_id,
+                            "dimension": "COLUMNS",
+                            "startIndex": 0,
+                            "endIndex": 9,
                         }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            # KPI Subheader Row 2 & Mini Method Header G2:H2
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["subhdr_bg"],
-                            "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 0.10, "green": 0.14, "blue": 0.10}},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 6, "endColumnIndex": 8},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["subhdr_bg"],
-                            "textFormat": {"bold": True, "fontFamily": "Roboto"},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            # Highlight Hero KPI Row 3
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 3, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["kpi_bg"],
-                            "textFormat": {"bold": True, "fontFamily": "Roboto"},
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat)",
-                }
-            },
-            # KPI & Method Mini-table Borders
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 8, "startColumnIndex": 0, "endColumnIndex": 5},
-                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
-                    "innerHorizontal": border_soft, "innerVertical": border_soft,
-                }
-            },
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 5, "startColumnIndex": 6, "endColumnIndex": 8},
-                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
-                    "innerHorizontal": border_soft, "innerVertical": border_soft,
-                }
-            },
-            # Section Headers Row 11 & Row 27
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 10, "endRowIndex": 11, "startColumnIndex": 0, "endColumnIndex": 8},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": {"red": 0.90, "green": 0.95, "blue": 0.92},
-                            "textFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto", "foregroundColor": theme["banner_bg"]},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 26, "endRowIndex": 27, "startColumnIndex": 0, "endColumnIndex": 3},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": {"red": 0.90, "green": 0.95, "blue": 0.92},
-                            "textFormat": {"bold": True, "fontSize": 11, "fontFamily": "Roboto", "foregroundColor": theme["banner_bg"]},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            # Table Headers Row 12 (Months) & Row 28 (Classes)
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 11, "endRowIndex": 12, "startColumnIndex": 0, "endColumnIndex": 8},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["tblhdr_bg"],
-                            "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 27, "endRowIndex": 28, "startColumnIndex": 0, "endColumnIndex": 3},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": theme["tblhdr_bg"],
-                            "textFormat": {"bold": True, "fontFamily": "Roboto", "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            # ANNUAL TOTAL Row 25
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 24, "endRowIndex": 25, "startColumnIndex": 0, "endColumnIndex": 8},
-                    "cell": {
-                        "userEnteredFormat": {
-                            "backgroundColor": {"red": 0.85, "green": 0.94, "blue": 0.89},
-                            "textFormat": {"bold": True, "fontFamily": "Roboto"},
-                            "verticalAlignment": "MIDDLE",
-                        }
-                    },
-                    "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
-                }
-            },
-            # Monthly & Class Table Borders
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 11, "endRowIndex": 25, "startColumnIndex": 0, "endColumnIndex": 8},
-                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
-                    "innerHorizontal": border_soft, "innerVertical": border_soft,
-                }
-            },
-            {
-                "updateBorders": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 27, "endRowIndex": class_end_row, "startColumnIndex": 0, "endColumnIndex": 3},
-                    "top": border_card, "bottom": border_card, "left": border_card, "right": border_card,
-                    "innerHorizontal": border_soft, "innerVertical": border_soft,
-                }
-            },
-            # Number formatting (#,##0 & %)
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 8, "startColumnIndex": 1, "endColumnIndex": 2},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 3, "endRowIndex": 6, "startColumnIndex": 3, "endColumnIndex": 4},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "PERCENT", "pattern": "0.0%"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 2, "endRowIndex": 5, "startColumnIndex": 7, "endColumnIndex": 8},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 12, "endRowIndex": 25, "startColumnIndex": 1, "endColumnIndex": 8},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "repeatCell": {
-                    "range": {"sheetId": sheet_id, "startRowIndex": 28, "endRowIndex": class_end_row, "startColumnIndex": 1, "endColumnIndex": 3},
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}, "horizontalAlignment": "RIGHT"}},
-                    "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
-                }
-            },
-            {
-                "autoResizeDimensions": {
-                    "dimensions": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": 9}
-                }
-            },
-            # Chart 1 (Top-Right): Donut Pie of Payment Method Distribution
-            _pie_chart_req(
-                sheet_id=sheet_id,
-                title=f"{year} Payment Method Share",
-                domain_row_start=2,
-                domain_row_end=5,
-                domain_col=6,
-                series_col=7,
-                anchor_row=0,
-                anchor_col=9,
-                width=440,
-                height=225,
-            ),
-            # Chart 2 (Mid-Right): Stacked Column Chart of Jan..Dec Donations by Payment Method
-            _basic_chart_req(
-                sheet_id=sheet_id,
-                title=f"{year} Monthly Donations by Payment Method (Ks)",
-                chart_type="COLUMN",
-                row_start=11,
-                row_end=24,
-                domain_col=0,
-                series_specs=[
-                    (2, {"red": 0.15, "green": 0.39, "blue": 0.92}),  # KBZPay Blue
-                    (3, {"red": 0.58, "green": 0.20, "blue": 0.92}),  # WavePay Purple
-                    (4, {"red": 0.85, "green": 0.47, "blue": 0.02}),  # NUGPay Amber
-                ],
-                anchor_row=10,
-                anchor_col=9,
-                width=620,
-                height=340,
-                header_count=1,
-                stacked_type="STACKED",
-            ),
-        ])
+                    }
+                },
+                # Chart 1 (Top-Right): Donut Pie of Payment Method Distribution
+                _pie_chart_req(
+                    sheet_id=sheet_id,
+                    title=f"{year} Payment Method Share",
+                    domain_row_start=2,
+                    domain_row_end=5,
+                    domain_col=6,
+                    series_col=7,
+                    anchor_row=0,
+                    anchor_col=9,
+                    width=440,
+                    height=225,
+                ),
+                # Chart 2 (Mid-Right): Stacked Column Chart of Jan..Dec Donations by Payment Method
+                _basic_chart_req(
+                    sheet_id=sheet_id,
+                    title=f"{year} Monthly Donations by Payment Method (Ks)",
+                    chart_type="COLUMN",
+                    row_start=11,
+                    row_end=24,
+                    domain_col=0,
+                    series_specs=[
+                        (2, {"red": 0.12, "green": 0.33, "blue": 0.62}),  # KBZPay Deep Blue
+                        (3, {"red": 0.92, "green": 0.70, "blue": 0.03}),  # WavePay Gold-Yellow
+                        (4, {"red": 0.15, "green": 0.39, "blue": 0.92}),  # NUGPay Royal Blue
+                    ],
+                    anchor_row=10,
+                    anchor_col=9,
+                    width=620,
+                    height=340,
+                    header_count=1,
+                    stacked_type="STACKED",
+                ),
+            ]
+        )
 
         if class_count >= 1:
             requests.append(
@@ -2711,10 +4436,20 @@ def sync_annual_sheet(year: int | None = None) -> dict:
         ss = _get_spreadsheet()
         ws_don = _ensure_tab(_DONATIONS_SHEET, _DONATIONS_HEADERS)
         _ensure_donations_n_header(ws_don)
-        hdr_row, headers, all_rows = _read_table(ws_don, "Submitted At", _DONATIONS_HEADERS)
+        hdr_row, headers, all_rows = _read_table(
+            ws_don, "Submitted At", _DONATIONS_HEADERS
+        )
 
         monthly_buckets = {
-            m: {"confirmed_ks": 0, "kbz": 0, "wave": 0, "nug": 0, "confirmed_cnt": 0, "pending_ks": 0, "rejected_cnt": 0}
+            m: {
+                "confirmed_ks": 0,
+                "kbz": 0,
+                "wave": 0,
+                "nug": 0,
+                "confirmed_cnt": 0,
+                "pending_ks": 0,
+                "rejected_cnt": 0,
+            }
             for m in range(1, 13)
         }
         class_buckets: dict[str, dict[str, int]] = {}
@@ -2737,7 +4472,13 @@ def sync_annual_sheet(year: int | None = None) -> dict:
                 b["rejected_cnt"] += 1
                 continue
 
-            conf_amt = int(_clean_int_str(rec.get("Confirmed Amount (Ks)") or rec.get("Entered Amount (Ks)") or "0"))
+            conf_amt = int(
+                _clean_int_str(
+                    rec.get("Confirmed Amount (Ks)")
+                    or rec.get("Entered Amount (Ks)")
+                    or "0"
+                )
+            )
             b["confirmed_cnt"] += 1
             b["confirmed_ks"] += conf_amt
             mk = _normalize_method_key(str(rec.get("Payment Method", "")))
@@ -2758,49 +4499,147 @@ def sync_annual_sheet(year: int | None = None) -> dict:
         month_rows = []
         for m_num in range(1, 13):
             b = monthly_buckets[m_num]
-            month_rows.append([
-                _MONTH_NAMES_LONG[m_num - 1],
-                str(b["confirmed_ks"]),
-                str(b["kbz"]),
-                str(b["wave"]),
-                str(b["nug"]),
-                str(b["confirmed_cnt"]),
-                str(b["pending_ks"]),
-                str(b["rejected_cnt"]),
-            ])
+            month_rows.append(
+                [
+                    _MONTH_NAMES_LONG[m_num - 1],
+                    str(b["confirmed_ks"]),
+                    str(b["kbz"]),
+                    str(b["wave"]),
+                    str(b["nug"]),
+                    str(b["confirmed_cnt"]),
+                    str(b["pending_ks"]),
+                    str(b["rejected_cnt"]),
+                ]
+            )
 
         class_rows = [
             [cls, str(info["ks"]), str(info["cnt"])]
-            for cls, info in sorted(class_buckets.items(), key=lambda x: (-x[1]["ks"], x[0]))
+            for cls, info in sorted(
+                class_buckets.items(), key=lambda x: (-x[1]["ks"], x[0])
+            )
         ]
         if not class_rows:
             class_rows = [["No confirmed classes yet", "0", "0"]]
 
-        grid: list[list[str]] = [
-            [f"🏆 {y} Annual Donation & Impact Report", "Time Zone: MMT (UTC+6:30)", "", "Last Synced", now_str],
-            ["Annual Summary Metric", "Total Value", "Unit", "Count / Share", "Description", "", "Payment Method", "Annual Confirmed (Ks)"],
-            ["🏆 Annual Confirmed Total", "=B25", "Ks", "=F25", f"All confirmed donations in {y}", "", "KBZPay", "=C25"],
-            ["💙 KBZPay Annual Total", "=C25", "Ks", "=IF(B3>0, C25/B3, 0)", "Share of annual total", "", "WavePay", "=D25"],
-            ["💜 WavePay Annual Total", "=D25", "Ks", "=IF(B3>0, D25/B3, 0)", "Share of annual total", "", "NUGPay", "=E25"],
-            ["🟡 NUGPay Annual Total", "=E25", "Ks", "=IF(B3>0, E25/B3, 0)", "Share of annual total", "", "", ""],
-            ["⏳ Pending Verification", "=G25", "Ks", '=COUNTIF(B13:B24, ">0")', "Active giving months", "", "", ""],
-            ["❌ Rejected Submissions", "=H25", "Count", "", "Excluded from confirmed totals", "", "", ""],
-            [""],
-            [""],
-            [f"📅 Month-by-Month Breakdown ({y})"],
-            ["Month", "Confirmed Total (Ks)", "KBZPay (Ks)", "WavePay (Ks)", "NUGPay (Ks)", "Confirmed Count", "Pending (Ks)", "Rejected Count"],
-        ] + month_rows + [
-            ["ANNUAL TOTAL", "=SUM(B13:B24)", "=SUM(C13:C24)", "=SUM(D13:D24)", "=SUM(E13:E24)", "=SUM(F13:F24)", "=SUM(G13:G24)", "=SUM(H13:H24)"],
-            [""],
-            [f"🎓 Confirmed Contributions by Class / Grade ({y})"],
-            ["Class / Grade", "Confirmed Total (Ks)", "Confirmed Count"],
-        ] + class_rows
+        grid: list[list[str]] = (
+            [
+                [
+                    f"🏆 {y} Annual Donation & Impact Report",
+                    "Time Zone: MMT (UTC+6:30)",
+                    "",
+                    "Last Synced",
+                    now_str,
+                ],
+                [
+                    "Annual Summary Metric",
+                    "Total Value",
+                    "Unit",
+                    "Count / Share",
+                    "Description",
+                    "Logo",
+                    "Payment Method",
+                    "Annual Confirmed (Ks)",
+                ],
+                [
+                    "🏆 Annual Confirmed Total",
+                    "=B25",
+                    "Ks",
+                    "=F25",
+                    f"All confirmed donations in {y}",
+                    _method_logo_formula("KBZ"),
+                    "KBZPay",
+                    "=C25",
+                ],
+                [
+                    "🟦 KBZPay Annual Total",
+                    "=C25",
+                    "Ks",
+                    "=IF(B3>0, C25/B3, 0)",
+                    "Share of annual total",
+                    _method_logo_formula("Wave"),
+                    "WavePay",
+                    "=D25",
+                ],
+                [
+                    "🟨 WavePay Annual Total",
+                    "=D25",
+                    "Ks",
+                    "=IF(B3>0, D25/B3, 0)",
+                    "Share of annual total",
+                    _method_logo_formula("NUG"),
+                    "NUGPay",
+                    "=E25",
+                ],
+                [
+                    "🔷 NUGPay Annual Total",
+                    "=E25",
+                    "Ks",
+                    "=IF(B3>0, E25/B3, 0)",
+                    "Share of annual total",
+                    "",
+                    "",
+                    "",
+                ],
+                [
+                    "⏳ Pending Verification",
+                    "=G25",
+                    "Ks",
+                    '=COUNTIF(B13:B24, ">0")',
+                    "Active giving months",
+                    "",
+                    "",
+                    "",
+                ],
+                [
+                    "❌ Rejected Submissions",
+                    "=H25",
+                    "Count",
+                    "",
+                    "Excluded from confirmed totals",
+                    "",
+                    "",
+                    "",
+                ],
+                [""],
+                [""],
+                [f"📅 Month-by-Month Breakdown ({y})"],
+                [
+                    "Month",
+                    "Confirmed Total (Ks)",
+                    "KBZPay (Ks)",
+                    "WavePay (Ks)",
+                    "NUGPay (Ks)",
+                    "Confirmed Count",
+                    "Pending (Ks)",
+                    "Rejected Count",
+                ],
+            ]
+            + month_rows
+            + [
+                [
+                    "ANNUAL TOTAL",
+                    "=SUM(B13:B24)",
+                    "=SUM(C13:C24)",
+                    "=SUM(D13:D24)",
+                    "=SUM(E13:E24)",
+                    "=SUM(F13:F24)",
+                    "=SUM(G13:G24)",
+                    "=SUM(H13:H24)",
+                ],
+                [""],
+                [f"🎓 Confirmed Contributions by Class / Grade ({y})"],
+                ["Class / Grade", "Confirmed Total (Ks)", "Confirmed Count"],
+            ]
+            + class_rows
+        )
 
         created = False
         try:
             ws_a = ss.worksheet(tab_title)
         except gspread.WorksheetNotFound:
-            ws_a = ss.add_worksheet(title=tab_title, rows=max(120, len(grid) + 30), cols=18)
+            ws_a = ss.add_worksheet(
+                title=tab_title, rows=max(120, len(grid) + 30), cols=18
+            )
             created = True
 
         if getattr(ws_a, "col_count", 18) < 18:
@@ -2823,7 +4662,9 @@ def sync_annual_sheet(year: int | None = None) -> dict:
             "kbz_total_ks": sum(b["kbz"] for b in monthly_buckets.values()),
             "wave_total_ks": sum(b["wave"] for b in monthly_buckets.values()),
             "nug_total_ks": sum(b["nug"] for b in monthly_buckets.values()),
-            "confirmed_count": sum(b["confirmed_cnt"] for b in monthly_buckets.values()),
+            "confirmed_count": sum(
+                b["confirmed_cnt"] for b in monthly_buckets.values()
+            ),
             "pending_ks": sum(b["pending_ks"] for b in monthly_buckets.values()),
             "rejected_count": sum(b["rejected_cnt"] for b in monthly_buckets.values()),
             "by_class": {cls: info["ks"] for cls, info in class_buckets.items()},
@@ -2862,7 +4703,11 @@ def sync_due_annual_sheets(force_current_year: bool = False) -> list[dict]:
     results: list[dict] = []
     for y in sorted(candidate_years):
         tab_t = annual_tab_name(y)
-        due = is_annual_sheet_due(y, now) or (tab_t in existing_titles) or (force_current_year and y == now.year)
+        due = (
+            is_annual_sheet_due(y, now)
+            or (tab_t in existing_titles)
+            or (force_current_year and y == now.year)
+        )
         if due:
             results.append(sync_annual_sheet(y))
     return results
@@ -2901,6 +4746,7 @@ def ensure_current_month_sheet() -> str:
 
 # ─── Users & Cross-Container Session Persistence ───────────────────────────────
 
+
 def register_user(user_id: int, username: str):
     """Add user to Users tab if not already present (supports decorated headers)."""
     try:
@@ -2911,7 +4757,9 @@ def register_user(user_id: int, username: str):
             if row and str(row[0]).strip() == uid_str:
                 return
         first_seen = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        ws.append_row([uid_str, username, first_seen, ""], value_input_option="USER_ENTERED")
+        ws.append_row(
+            [uid_str, username, first_seen, ""], value_input_option="USER_ENTERED"
+        )
     except Exception as e:
         print(f"[sheets] register_user failed: {e}")
 
@@ -2921,7 +4769,11 @@ def get_all_user_ids() -> list[int]:
     try:
         ws = get_sheet(_USERS_SHEET)
         hdr_row, _, rows = _read_table(ws, "User ID", _USERS_HEADERS)
-        return [int(str(r[0]).strip()) for r in rows[hdr_row:] if r and str(r[0]).strip().isdigit()]
+        return [
+            int(str(r[0]).strip())
+            for r in rows[hdr_row:]
+            if r and str(r[0]).strip().isdigit()
+        ]
     except Exception as e:
         print(f"[sheets] get_all_user_ids failed: {e}")
         return []
@@ -2939,7 +4791,13 @@ def save_user_session(user_id: int, step: str, data: dict) -> bool:
         if len(hdr) < 4:
             ws.update_cell(hdr_row, 4, "Session State")
 
-        payload = "" if (step == "idle" and not data) else json.dumps({"step": step, "data": data, "ts": int(time.time())}, ensure_ascii=False)
+        payload = (
+            ""
+            if (step == "idle" and not data)
+            else json.dumps(
+                {"step": step, "data": data, "ts": int(time.time())}, ensure_ascii=False
+            )
+        )
         uid_str = str(user_id).strip()
         for idx, row in enumerate(rows[hdr_row:], start=hdr_row + 1):
             if row and str(row[0]).strip() == uid_str:
@@ -2947,7 +4805,10 @@ def save_user_session(user_id: int, step: str, data: dict) -> bool:
                 return True
         if payload:
             first_seen = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-            ws.append_row([uid_str, uid_str, first_seen, payload], value_input_option="USER_ENTERED")
+            ws.append_row(
+                [uid_str, uid_str, first_seen, payload],
+                value_input_option="USER_ENTERED",
+            )
         return True
     except Exception:
         return False
@@ -2962,10 +4823,18 @@ def load_user_session(user_id: int, max_age_seconds: int = 3600) -> dict | None:
         hdr_row, _, rows = _read_table(ws, "User ID", _USERS_HEADERS)
         uid_str = str(user_id).strip()
         for row in rows[hdr_row:]:
-            if row and str(row[0]).strip() == uid_str and len(row) > 3 and str(row[3]).strip():
+            if (
+                row
+                and str(row[0]).strip() == uid_str
+                and len(row) > 3
+                and str(row[3]).strip()
+            ):
                 obj = json.loads(str(row[3]).strip())
                 if time.time() - int(obj.get("ts", 0)) <= max_age_seconds:
-                    return {"step": str(obj.get("step", "idle")), "data": dict(obj.get("data", {}))}
+                    return {
+                        "step": str(obj.get("step", "idle")),
+                        "data": dict(obj.get("data", {})),
+                    }
                 return None
     except Exception:
         pass
@@ -2974,7 +4843,10 @@ def load_user_session(user_id: int, max_age_seconds: int = 3600) -> dict | None:
 
 # ─── Certificate helpers ──────────────────────────────────────────────────────
 
-def get_latest_donation_by_user(user_id: int, confirmed_only: bool = False) -> dict | None:
+
+def get_latest_donation_by_user(
+    user_id: int, confirmed_only: bool = False
+) -> dict | None:
     """
     Return the most recent Donations row for the given Telegram user_id,
     or None if not found. When confirmed_only=True, only Confirmed rows qualify.
@@ -2991,7 +4863,10 @@ def get_latest_donation_by_user(user_id: int, confirmed_only: bool = False) -> d
             rec = _row_to_donation_dict(headers, row, row_num=idx)
             if str(rec.get("Telegram User ID", "")).strip() != target_uid:
                 continue
-            if confirmed_only and str(rec.get("Status", "")).strip().lower() != "confirmed":
+            if (
+                confirmed_only
+                and str(rec.get("Status", "")).strip().lower() != "confirmed"
+            ):
                 continue
             matched_rec = rec
 
@@ -3007,6 +4882,7 @@ def get_latest_confirmed_donation_by_user(user_id: int) -> dict | None:
 
 
 # ─── K-12 Moderation Persistence ──────────────────────────────────────────────
+
 
 def _ensure_chats_category_header(ws: gspread.Worksheet):
     try:
@@ -3030,7 +4906,11 @@ def register_monitored_chat(
     cid = str(chat_id)
     clean_title = (title or f"Chat {cid}").strip()
     cached = _known_chats_cache.get(cid)
-    if cached and cached[:3] == (clean_title, chat_type, status) and (category is None or cached[3] == category):
+    if (
+        cached
+        and cached[:3] == (clean_title, chat_type, status)
+        and (category is None or cached[3] == category)
+    ):
         return
     try:
         ws = _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
@@ -3041,11 +4921,17 @@ def register_monitored_chat(
             if row and row[0].strip() == cid:
                 existing_cat = row[5].strip() if len(row) > 5 else ""
                 final_cat = category if category is not None else existing_cat
-                ws.update(values=[[cid, clean_title, chat_type, status, now_str, final_cat]], range_name=f"A{idx}:F{idx}")
+                ws.update(
+                    values=[[cid, clean_title, chat_type, status, now_str, final_cat]],
+                    range_name=f"A{idx}:F{idx}",
+                )
                 _known_chats_cache[cid] = (clean_title, chat_type, status, final_cat)
                 return
         final_cat = category or ""
-        ws.append_row([cid, clean_title, chat_type, status, now_str, final_cat], value_input_option="USER_ENTERED")
+        ws.append_row(
+            [cid, clean_title, chat_type, status, now_str, final_cat],
+            value_input_option="USER_ENTERED",
+        )
         _known_chats_cache[cid] = (clean_title, chat_type, status, final_cat)
     except Exception as e:
         print(f"[sheets] register_monitored_chat failed: {e}")
@@ -3065,10 +4951,16 @@ def set_chat_category(chat_id: int | str, category: str) -> bool:
                 title = row[1] if len(row) > 1 else cid
                 ctype = row[2] if len(row) > 2 else "group"
                 status = row[3] if len(row) > 3 else "active"
-                ws.update(values=[[cid, title, ctype, status, now_str, cat]], range_name=f"A{idx}:F{idx}")
+                ws.update(
+                    values=[[cid, title, ctype, status, now_str, cat]],
+                    range_name=f"A{idx}:F{idx}",
+                )
                 _known_chats_cache[cid] = (title, ctype, status, cat)
                 return True
-        ws.append_row([cid, f"Chat {cid}", "group", "active", now_str, cat], value_input_option="USER_ENTERED")
+        ws.append_row(
+            [cid, f"Chat {cid}", "group", "active", now_str, cat],
+            value_input_option="USER_ENTERED",
+        )
         _known_chats_cache[cid] = (f"Chat {cid}", "group", "active", cat)
         return True
     except Exception as e:
@@ -3101,12 +4993,23 @@ def get_monitored_chats(active_only: bool = True) -> list[dict]:
         ws = _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
         records = _table_records(ws, "Chat ID", _CHATS_HEADERS)
         if active_only:
-            records = [r for r in records if str(r.get("Status", "active")).strip().lower() == "active"]
+            records = [
+                r
+                for r in records
+                if str(r.get("Status", "active")).strip().lower() == "active"
+            ]
         return records
     except Exception as e:
         print(f"[sheets] get_monitored_chats failed: {e}")
         return [
-            {"Chat ID": cid, "Title": item[0], "Type": item[1], "Status": item[2], "Updated At": "", "Category": item[3] if len(item) > 3 else ""}
+            {
+                "Chat ID": cid,
+                "Title": item[0],
+                "Type": item[1],
+                "Status": item[2],
+                "Updated At": "",
+                "Category": item[3] if len(item) > 3 else "",
+            }
             for cid, item in _known_chats_cache.items()
             if (not active_only or item[2] == "active")
         ]
@@ -3175,13 +5078,23 @@ def get_chat_mod_settings(chat_id: int | str, force_refresh: bool = False) -> di
         for row in (global_row, chat_row):
             if not row:
                 continue
-            cfg["links_admin_only"] = _parse_bool(row.get("Links Admin Only"), cfg["links_admin_only"])
-            cfg["harassment_proof"] = _parse_bool(row.get("Harassment Proof"), cfg["harassment_proof"])
+            cfg["links_admin_only"] = _parse_bool(
+                row.get("Links Admin Only"), cfg["links_admin_only"]
+            )
+            cfg["harassment_proof"] = _parse_bool(
+                row.get("Harassment Proof"), cfg["harassment_proof"]
+            )
             cfg["nude_proof"] = _parse_bool(row.get("Nude Proof"), cfg["nude_proof"])
             cfg["media_lock"] = _parse_bool(row.get("Media Lock"), cfg["media_lock"])
-            cfg["auto_mute_strikes"] = _parse_int(row.get("Auto Mute Strikes"), cfg["auto_mute_strikes"])
-            cfg["warn_in_chat"] = _parse_bool(row.get("Warn In Chat"), cfg["warn_in_chat"])
-            cfg["homework_mode"] = _parse_bool(row.get("Homework Mode"), cfg["homework_mode"])
+            cfg["auto_mute_strikes"] = _parse_int(
+                row.get("Auto Mute Strikes"), cfg["auto_mute_strikes"]
+            )
+            cfg["warn_in_chat"] = _parse_bool(
+                row.get("Warn In Chat"), cfg["warn_in_chat"]
+            )
+            cfg["homework_mode"] = _parse_bool(
+                row.get("Homework Mode"), cfg["homework_mode"]
+            )
     except Exception as e:
         print(f"[sheets] get_chat_mod_settings failed: {e}")
 
@@ -3247,17 +5160,20 @@ def log_moderation_event(
         ws = _ensure_tab(_MOD_LOGS_SHEET, _MOD_LOGS_HEADERS)
         ts = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
         safe_snippet = (snippet or "")[:120].replace("\n", " ")
-        ws.append_row([
-            ts,
-            str(chat_id),
-            chat_title or str(chat_id),
-            str(user_id or ""),
-            username or "",
-            category,
-            action,
-            reason[:150],
-            safe_snippet,
-        ], value_input_option="USER_ENTERED")
+        ws.append_row(
+            [
+                ts,
+                str(chat_id),
+                chat_title or str(chat_id),
+                str(user_id or ""),
+                username or "",
+                category,
+                action,
+                reason[:150],
+                safe_snippet,
+            ],
+            value_input_option="USER_ENTERED",
+        )
     except Exception as e:
         print(f"[sheets] log_moderation_event failed: {e}")
 
@@ -3270,4 +5186,44 @@ def get_recent_mod_logs(limit: int = 10) -> list[dict]:
         return records[-limit:][::-1]
     except Exception as e:
         print(f"[sheets] get_recent_mod_logs failed: {e}")
+        return []
+
+
+def log_admin_action(
+    admin_id: int | str | None,
+    admin_name: str,
+    action: str,
+    target: str = "",
+    details: str = "",
+    result: str = "OK",
+):
+    """Append an administrator audit log entry to the Admin Logs tab (best-effort, never raises)."""
+    try:
+        ws = _ensure_tab(_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS)
+        ts = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
+        safe_details = (details or "").replace("\n", " ")[:180]
+        ws.append_row(
+            [
+                ts,
+                str(admin_id or ""),
+                (admin_name or "")[:80],
+                (action or "")[:40],
+                (target or "").replace("\n", " ")[:120],
+                safe_details,
+                (result or "OK")[:60],
+            ],
+            value_input_option="USER_ENTERED",
+        )
+    except Exception as e:
+        print(f"[sheets] log_admin_action failed: {e}")
+
+
+def get_recent_admin_logs(limit: int = 12) -> list[dict]:
+    """Return up to `limit` most recent administrator audit log records."""
+    try:
+        ws = _ensure_tab(_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS)
+        records = _table_records(ws, "Timestamp", _ADMIN_LOGS_HEADERS)
+        return records[-limit:][::-1]
+    except Exception as e:
+        print(f"[sheets] get_recent_admin_logs failed: {e}")
         return []
