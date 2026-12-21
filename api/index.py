@@ -98,14 +98,37 @@ _LOGO_ASSETS = {
     "kbz": ("kbzpay.png", "kbzpay_card.png"),
     "wave": ("wavepay.png", "wavepay_card.png"),
     "nug": ("nugpay.png", "nugpay_card.png"),
+    "banner": ("methods_banner.png", "methods_banner.png"),
 }
+
+_PHOTO_FILE_ID_CACHE: dict[tuple[str, bool], str] = {}
+
+_USER_BOT_COMMANDS = [
+    ("start", "🚀 စတင်လှူဒါန်းရန် / Welcome"),
+    ("donate", "💰 လှူဒါန်းမှု စတင်မည်"),
+    ("certificate", "🎓 ဂုဏ်ပြုလက်မှတ် ထုတ်ယူမည်"),
+    ("cancel", "❌ လုပ်ဆောင်ချက် ပယ်ဖျက်မည်"),
+]
+
+_ADMIN_BOT_COMMANDS = _USER_BOT_COMMANDS + [
+    ("admin", "👨‍💼 Admin ထိန်းချုပ်ခန်းမ"),
+    ("stats", "📑 လှူဒါန်းမှု စာရင်း"),
+    ("accounts", "💳 ငွေလွှဲအကောင့်များ"),
+    ("broadcast", "📢 Broadcast ပို့မည်"),
+    ("refresh", "⚡ Accounts/Commands ချက်ချင်း Refresh"),
+    ("mod_status", "📂 Group / Channel များ"),
+    ("mod_logs", "📜 စည်းကမ်းမှတ်တမ်း"),
+    ("unmute", "🔊 Mute ဖြုတ်ပေးမည်"),
+]
 
 
 def _resolve_logo_path(method_or_key: str, card: bool = False) -> str | None:
-    """Resolve absolute filesystem path to a bundled official KBZPay/WavePay/NUGPay PNG logo."""
+    """Resolve absolute filesystem path to a bundled official KBZPay/WavePay/NUGPay/banner PNG logo."""
     m = (method_or_key or "").strip().lower().replace(".png", "")
     key = None
-    if "kbz" in m:
+    if "banner" in m or "all" in m:
+        key = "banner"
+    elif "kbz" in m:
         key = "kbz"
     elif "wave" in m:
         key = "wave"
@@ -117,6 +140,99 @@ def _resolve_logo_path(method_or_key: str, card: bool = False) -> str | None:
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     p = os.path.join(base_dir, "lib", "logos", fname)
     return p if os.path.isfile(p) else None
+
+
+def _send_logo_photo(
+    chat_id: int,
+    method_or_key: str,
+    caption: str,
+    reply_markup=None,
+    parse_mode: str | None = None,
+    card: bool = True,
+) -> bool:
+    """
+    Send a real official PNG logo in milliseconds using Telegram's cached file_id when warm,
+    uploading cleanly from disk on cold start and caching the returned file_id.
+    """
+    logo_path = _resolve_logo_path(method_or_key, card=card)
+    if not logo_path:
+        return False
+
+    cache_key = (os.path.basename(logo_path), bool(card))
+    cached_fid = _PHOTO_FILE_ID_CACHE.get(cache_key)
+    kwargs: dict = {"caption": caption, "reply_markup": reply_markup}
+    if parse_mode:
+        kwargs["parse_mode"] = parse_mode
+
+    if cached_fid:
+        try:
+            bot.send_photo(chat_id, cached_fid, **kwargs)
+            return True
+        except Exception:
+            _PHOTO_FILE_ID_CACHE.pop(cache_key, None)
+
+    try:
+        with open(logo_path, "rb") as fh:
+            resp = bot.send_photo(chat_id, fh, **kwargs)
+        photos = getattr(resp, "photo", None)
+        if isinstance(photos, (list, tuple)) and photos:
+            fid = getattr(photos[-1], "file_id", None)
+            if isinstance(fid, str) and fid:
+                _PHOTO_FILE_ID_CACHE[cache_key] = fid
+        return True
+    except Exception as e:
+        print(f"[logo] send_photo({method_or_key}) failed: {e}")
+        return False
+
+
+def _sync_bot_commands(bot_inst: telebot.TeleBot | None = None) -> int:
+    """Register Telegram '/' commands for students and scoped admins immediately."""
+    b = bot_inst or bot
+    count = 0
+    try:
+        user_cmds = [telebot.types.BotCommand(c, d) for c, d in _USER_BOT_COMMANDS]
+        b.set_my_commands(user_cmds)
+        count = len(user_cmds)
+
+        admin_cmds = [telebot.types.BotCommand(c, d) for c, d in _ADMIN_BOT_COMMANDS]
+        admin_ids: set[int] = set(config.ADMIN_IDS)
+        try:
+            for r in sheets.get_admins(active_only=True):
+                uid_s = str(r.get("Admin User ID", "")).strip()
+                if uid_s.isdigit():
+                    admin_ids.add(int(uid_s))
+        except Exception:
+            pass
+        scope_cls = getattr(telebot.types, "BotCommandScopeChat", None)
+        if scope_cls is not None:
+            for adm_id in sorted(admin_ids):
+                try:
+                    b.set_my_commands(admin_cmds, scope=scope_cls(adm_id))
+                    count = max(count, len(admin_cmds))
+                except Exception:
+                    pass
+    except Exception as e:
+        print(f"[commands] _sync_bot_commands skipped: {e}")
+    return count
+
+
+def _perform_millisecond_refresh(
+    sync_commands: bool = True,
+    reload_sheets: bool = True,
+) -> dict:
+    """Clear all local caches in sub-millisecond time and immediately reload live accounts & commands."""
+    t0 = time.perf_counter()
+    sheets.clear_caches()
+    security.clear_security_caches()
+    cache_clear_ms = round((time.perf_counter() - t0) * 1000, 3)
+
+    res: dict = {"cache_clear_ms": cache_clear_ms}
+    if reload_sheets:
+        res.update(sheets.refresh_live_caches(force_reload=True))
+    if sync_commands:
+        res["commands_synced"] = _sync_bot_commands(bot)
+    res["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+    return res
 
 
 def _make_start_keyboard(user_id: int | None = None) -> telebot.types.InlineKeyboardMarkup:
@@ -421,6 +537,7 @@ def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
     )
     kb.add(
         telebot.types.InlineKeyboardButton("📆 Sheets & Charts Sync", callback_data="adm_sync_month"),
+        telebot.types.InlineKeyboardButton("⚡ Refresh (ms)", callback_data="adm_refresh"),
     )
     return text, kb
 
@@ -685,11 +802,11 @@ def _build_stats_text() -> str:
     )
 
 
-def _build_accounts_text() -> str:
-    accounts = sheets.get_all_accounts()
+def _build_accounts_text(force_refresh: bool = True) -> str:
+    accounts = sheets.get_all_accounts(force_refresh=force_refresh)
     if not accounts:
         return "📭 ငွေလွှဲ အကောင့် မရှိသေးပါ။"
-    lines = ["💳 <b>ငွေလွှဲ အကောင့်များ</b>", "─────────────────────"]
+    lines = ["💳 <b>ငွေလွှဲ အကောင့်များ (Live)</b>", "─────────────────────"]
     for a in accounts:
         active = "✅" if str(a.get("Active", "")).upper() in ("TRUE", "YES", "1") else "❌"
         cls = html.escape(str(a.get("Class", "")))
@@ -698,10 +815,10 @@ def _build_accounts_text() -> str:
             num = str(a.get(f"{m} Number", "")).strip()
             name = str(a.get(f"{m} Name", "")).strip()
             if num:
-                parts.append(f"   • {m}: {html.escape(name)} | <code>{html.escape(num)}</code>")
+                parts.append(f"   • {_method_label(m)}: {html.escape(name)} | <code>{html.escape(num)}</code>")
         if not parts and a.get("Method"):
             parts.append(
-                f"   • {html.escape(str(a.get('Method','')))}: "
+                f"   • {_method_label(str(a.get('Method','')))}: "
                 f"{html.escape(str(a.get('Account Name','')))} | "
                 f"{html.escape(str(a.get('Account Number','')))}"
             )
@@ -1155,6 +1272,20 @@ def cmd_start(message: telebot.types.Message):
     _send_welcome(bot, chat_id, user_id, username)
 
 
+@bot.message_handler(chat_types=["private"], commands=["donate"])
+def cmd_donate(message: telebot.types.Message):
+    user_id = message.from_user.id
+    chat_id = message.chat.id
+    if not security.is_member_of_allowed_chat(bot, user_id):
+        bot.send_message(chat_id, MSG.NOT_MEMBER)
+        return
+    sheets.register_user(user_id, message.from_user.username or message.from_user.first_name or str(user_id))
+    state.set_step(user_id, "waiting_student_id")
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="cancel"))
+    bot.send_message(chat_id, MSG.ASK_STUDENT_ID, reply_markup=kb)
+
+
 @bot.message_handler(chat_types=["private"], commands=["cancel"])
 def cmd_cancel(message: telebot.types.Message):
     state.reset(message.from_user.id)
@@ -1202,7 +1333,57 @@ def cmd_accounts(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
-    bot.send_message(message.chat.id, _build_accounts_text(), parse_mode="HTML")
+    acct_txt = _build_accounts_text(force_refresh=True)
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.add(
+        telebot.types.InlineKeyboardButton("🔄 Refresh (ms)", callback_data="adm_refresh"),
+        telebot.types.InlineKeyboardButton("👨‍💼 Admin Panel", callback_data="adm_home_open"),
+    )
+    if len(acct_txt) <= 1000 and _send_logo_photo(
+        message.chat.id,
+        "banner",
+        caption=acct_txt,
+        parse_mode="HTML",
+        reply_markup=kb,
+        card=False,
+    ):
+        return
+    _send_logo_photo(message.chat.id, "banner", caption="💳 <b>KBZPay | WavePay | NUGPay Accounts</b>", parse_mode="HTML", card=False)
+    bot.send_message(message.chat.id, acct_txt, parse_mode="HTML", reply_markup=kb)
+
+
+@bot.message_handler(chat_types=["private"], commands=["refresh"])
+def cmd_refresh(message: telebot.types.Message):
+    user_id = message.from_user.id
+    if not security.is_admin(user_id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    res = _perform_millisecond_refresh(sync_commands=True, reload_sheets=True)
+    sheets.log_admin_action(
+        user_id,
+        _display_name(message.from_user),
+        "REFRESH_CACHES",
+        "Accounts & Commands",
+        f"clear={res.get('cache_clear_ms', 0)}ms, total={res.get('total_ms', 0)}ms",
+        "OK",
+    )
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.add(
+        telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
+        telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+    )
+    bot.send_message(
+        message.chat.id,
+        f"⚡ <b>Refresh ပြီးပါပြီ!</b>\n"
+        f"─────────────────────\n"
+        f"🚀 Cache Clear Speed : <b>{res.get('cache_clear_ms', 0)} ms</b>\n"
+        f"🔄 Full Live Reload   : <b>{res.get('total_ms', 0)} ms</b>\n"
+        f"💳 Accounts Reloaded  : <b>{res.get('accounts_count', 0)}</b> ခု\n"
+        f"🔧 Settings Reloaded  : <b>{res.get('settings_count', 0)}</b> ခု\n"
+        f"🤖 Commands Synced    : <b>{res.get('commands_synced', 0)}</b> ခု",
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
 
 
 @bot.message_handler(chat_types=["private"], commands=["broadcast"])
@@ -1439,9 +1620,45 @@ def handle_callback(call: telebot.types.CallbackQuery):
     if data == "adm_accounts":
         if not security.is_admin(user_id):
             return
-        kb = telebot.types.InlineKeyboardMarkup()
+        kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+        kb.add(
+            telebot.types.InlineKeyboardButton("🔄 Refresh (ms)", callback_data="adm_refresh"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        bot.edit_message_text(_build_accounts_text(force_refresh=True), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data == "adm_refresh":
+        if not security.is_admin(user_id):
+            return
+        res = _perform_millisecond_refresh(sync_commands=True, reload_sheets=True)
+        sheets.log_admin_action(
+            user_id,
+            _display_name(call.from_user),
+            "REFRESH_CACHES",
+            "Accounts & Commands",
+            f"clear={res.get('cache_clear_ms', 0)}ms, total={res.get('total_ms', 0)}ms",
+            "OK",
+        )
+        kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+        kb.add(
+            telebot.types.InlineKeyboardButton("🔄 Refresh Again", callback_data="adm_refresh"),
+            telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
+        )
         kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
-        bot.edit_message_text(_build_accounts_text(), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        bot.edit_message_text(
+            f"⚡ <b>Accounts & Commands ချက်ချင်း Refresh ပြီးပါပြီ!</b>\n"
+            f"─────────────────────\n"
+            f"🚀 Cache Clear Speed : <b>{res.get('cache_clear_ms', 0)} ms</b>\n"
+            f"🔄 Live Reload Total  : <b>{res.get('total_ms', 0)} ms</b>\n"
+            f"💳 Accounts           : <b>{res.get('accounts_count', 0)}</b> ခု\n"
+            f"🔧 Settings / Keywords: <b>{res.get('settings_count', 0)}</b> ခု\n"
+            f"🤖 Bot Commands       : <b>{res.get('commands_synced', 0)}</b> ခု",
+            chat_id,
+            msg_id,
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
         return
 
     if data == "adm_logs":
@@ -1628,12 +1845,22 @@ def handle_callback(call: telebot.types.CallbackQuery):
             return
 
         state.set_step(user_id, "waiting_method")
-        bot.send_message(
+        prompt_caption = f"📚 တန်း - <b>{html.escape(class_name)}</b>\n\n{MSG.CHOOSE_METHOD}"
+        method_kb = _make_method_keyboard(methods)
+        if not _send_logo_photo(
             chat_id,
-            f"📚 တန်း - <b>{html.escape(class_name)}</b>\n\n{MSG.CHOOSE_METHOD}",
+            "banner",
+            caption=prompt_caption,
             parse_mode="HTML",
-            reply_markup=_make_method_keyboard(methods),
-        )
+            reply_markup=method_kb,
+            card=False,
+        ):
+            bot.send_message(
+                chat_id,
+                prompt_caption,
+                parse_mode="HTML",
+                reply_markup=method_kb,
+            )
         return
 
     # ── method selection ──────────────────────────────────────────────────────
@@ -1674,16 +1901,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="cancel"))
 
-        logo_card_path = _resolve_logo_path(method, card=True)
-        sent_photo = False
-        if logo_card_path:
-            try:
-                with open(logo_card_path, "rb") as logo_f:
-                    bot.send_photo(chat_id, logo_f, caption=account_text, reply_markup=kb)
-                    sent_photo = True
-            except Exception as e:
-                print(f"[method] send_photo logo failed, falling back to text: {e}")
-        if not sent_photo:
+        if not _send_logo_photo(chat_id, method, caption=account_text, reply_markup=kb, card=True):
             bot.send_message(chat_id, account_text, reply_markup=kb)
 
         state.set_step(user_id, "waiting_amount")
@@ -2117,14 +2335,24 @@ class handler(BaseHTTPRequestHandler):
                 self._send(404, json.dumps({"ok": False, "error": "Logo not found"}))
             return
 
+        if "refresh" in path or "1" in qs.get("refresh", []):
+            try:
+                res = _perform_millisecond_refresh(sync_commands=True, reload_sheets=True)
+                self._send(200, json.dumps({"ok": True, **res}, ensure_ascii=False))
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)}))
+            return
+
         if "setup" in path:
             try:
                 sheets.setup_sheets()
+                cmds = _sync_bot_commands(bot)
                 self._send(200, json.dumps({
                     "ok": True,
                     "msg": "Sheets setup complete — Donations, Admins, and monthly summary tabs initialized",
                     "current_month_tab": sheets.month_tab_name(),
                     "admins_count": len(sheets.get_admins(active_only=True)),
+                    "commands_synced": cmds,
                 }, ensure_ascii=False))
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e)}))

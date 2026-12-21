@@ -11,8 +11,8 @@ import time
 import telebot
 from lib import config
 
-_ADMIN_CACHE_TTL = 60.0
-_CHAT_CACHE_TTL = 300.0
+_ADMIN_CACHE_TTL = 2.0
+_CHAT_CACHE_TTL = 10.0
 
 # { (chat_id, user_id): (timestamp, is_admin_bool) }
 _admin_cache: dict[tuple[int, int], tuple[float, bool]] = {}
@@ -28,6 +28,9 @@ def clear_security_caches():
     _linked_chat_cache.clear()
     _bot_id_cache = None
     _bot_username_cache = None
+
+
+clear_caches = clear_security_caches
 
 
 def get_bot_id(bot: telebot.TeleBot) -> int | None:

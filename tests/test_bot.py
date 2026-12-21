@@ -829,15 +829,18 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.orig_restrict = app.bot.restrict_chat_member
         self.orig_get_chat = app.bot.get_chat
         self.orig_copy = app.bot.copy_message
+        self.orig_set_cmds = getattr(app.bot, "set_my_commands", None)
 
         app.bot.send_message = MagicMock(return_value=MagicMock(message_id=777))
-        app.bot.send_photo = MagicMock(return_value=MagicMock(message_id=778))
+        app.bot.send_photo = MagicMock(return_value=MagicMock(message_id=778, photo=[MagicMock(file_id="cached_fid_1")]))
         app.bot.send_document = MagicMock()
         app.bot.delete_message = MagicMock()
         app.bot.answer_callback_query = MagicMock()
         app.bot.edit_message_text = MagicMock()
         app.bot.restrict_chat_member = MagicMock()
         app.bot.copy_message = MagicMock()
+        app.bot.set_my_commands = MagicMock(return_value=True)
+        app._PHOTO_FILE_ID_CACHE.clear()
         app.bot.get_chat = MagicMock(return_value=_make_chat(-100888999, "supergroup", "G10 Homework"))
         app.bot.get_me = MagicMock(return_value=MagicMock(id=888888, username="khantsschoolassistantbot"))
         member_ok = MagicMock()
@@ -860,6 +863,9 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.bot.restrict_chat_member = self.orig_restrict
         app.bot.get_chat = self.orig_get_chat
         app.bot.copy_message = self.orig_copy
+        if self.orig_set_cmds is not None:
+            app.bot.set_my_commands = self.orig_set_cmds
+        app._PHOTO_FILE_ID_CACHE.clear()
         self.ss_patcher.stop()
         sheets.clear_caches()
 
@@ -1539,7 +1545,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
             def end_headers(self):
                 pass
 
-        for k in ("kbz", "wave", "nug"):
+        for k in ("kbz", "wave", "nug", "banner"):
             h = FakeLogoHandler(f"/api/index?logo={k}")
             h.do_GET()
             self.assertEqual(h.status_code, 200)
@@ -1551,6 +1557,89 @@ class TestEndToEndBotFlows(unittest.TestCase):
         for rel in ("api/index.py", "lib/messages.py", "lib/sheets.py", "BOT_GUIDE_MM.md"):
             with open(os.path.join(root, rel), "r", encoding="utf-8") as fh:
                 self.assertNotIn("📊", fh.read(), rel)
+
+    def test_millisecond_refresh_commands_and_logos_everywhere_in_bot(self):
+        import api.refresh as refresh_mod
+
+        # 1. Sub-second TTLs guarantee automatic rapid propagation (< 0.5s)
+        self.assertLessEqual(sheets._ACCOUNTS_TTL, 0.5)
+        self.assertLessEqual(sheets._SETTINGS_TTL, 0.5)
+
+        # Warm caches, then add a new Class & Account row in Google Sheets
+        self.assertEqual(sheets.get_all_classes(), ["Grade 9"])
+        ws_acc = self.fake_ss.worksheet("Payment Accounts")
+        ws_acc.append_row(["Grade 11", "Sayama Nu", "09555666777", "", "", "", "", "TRUE"])
+
+        # Immediate adm_refresh clears caches in <50ms, reloads new Class, and syncs bot commands!
+        admin_uid = 999001
+        cb_ref = MagicMock(
+            id="cb_ref",
+            from_user=_make_user(admin_uid, "Sayar", "Khant", "admin"),
+            message=MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=980),
+            data="adm_refresh",
+        )
+        app.handle_callback(cb_ref)
+        ref_txt = app.bot.edit_message_text.call_args[0][0]
+        self.assertIn("Refresh", ref_txt)
+        self.assertIn("ms", ref_txt)
+        app.bot.set_my_commands.assert_called()
+        self.assertIn("Grade 11", sheets.get_all_classes())
+
+        # /refresh command and GET /api/refresh also work cleanly and log REFRESH_CACHES
+        app.bot.send_message.reset_mock()
+        app.cmd_refresh(_make_message(text="/refresh", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+        self.assertIn("ms", app.bot.send_message.call_args[0][1])
+
+        class FakeRefreshHandler(refresh_mod.handler):
+            def __init__(self):
+                self.headers = {}
+                self.wfile = io.BytesIO()
+                self.status_code = None
+
+            def send_response(self, code, message=None):
+                self.status_code = code
+
+            def send_header(self, keyword, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+        rh = FakeRefreshHandler()
+        rh.do_GET()
+        self.assertEqual(rh.status_code, 200)
+        r_json = json.loads(rh.wfile.getvalue().decode("utf-8"))
+        self.assertTrue(r_json["ok"])
+        self.assertEqual(r_json["accounts_count"], 2)
+
+        # 2. Verify /accounts uses composite logo banner + brand icons (🟦/🟨/🔷) + Refresh button
+        app.bot.send_photo.reset_mock()
+        app.cmd_accounts(_make_message(text="/accounts", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+        app.bot.send_photo.assert_called_once()
+        cap = app.bot.send_photo.call_args[1]["caption"]
+        self.assertIn("🟦 KBZPay", cap)
+        self.assertIn("09555666777", cap)
+
+        # 3. Verify /donate command + class: shows 3-logo banner + method: caches Telegram file_id!
+        app.cmd_donate(_make_message(text="/donate", chat_type="private", chat_id=8500, user_id=8500))
+        self.assertEqual(state.get_step(8500), "waiting_student_id")
+        state.update_data(8500, student_id="G11A001")
+
+        # On second banner send (class: after /accounts), it uses cached file_id immediately in ms!
+        app.bot.send_photo.reset_mock()
+        app.handle_callback(MagicMock(id="cb_c11", from_user=_make_user(8500, "S", "K", "sk"), message=MagicMock(chat=MagicMock(id=8500, type="private"), message_id=985), data="class:Grade 11"))
+        self.assertEqual(state.get_step(8500), "waiting_method")
+        app.bot.send_photo.assert_called_once()
+        self.assertEqual(app.bot.send_photo.call_args[0][1], "cached_fid_1")
+        self.assertIn(("methods_banner.png", False), app._PHOTO_FILE_ID_CACHE)
+
+        # Second call to method:KBZ uses cached Telegram file_id (no disk read)
+        app.bot.send_photo.reset_mock()
+        app.handle_callback(MagicMock(id="cb_mk1", from_user=_make_user(8500, "S", "K", "sk"), message=MagicMock(chat=MagicMock(id=8500, type="private"), message_id=986), data="method:KBZ"))
+        self.assertIsNotNone(app._PHOTO_FILE_ID_CACHE.get(("kbzpay_card.png", True)))
+        app.bot.send_photo.reset_mock()
+        app.handle_callback(MagicMock(id="cb_mk2", from_user=_make_user(8500, "S", "K", "sk"), message=MagicMock(chat=MagicMock(id=8500, type="private"), message_id=987), data="method:KBZ"))
+        self.assertEqual(app.bot.send_photo.call_args[0][1], "cached_fid_1")
 
 
 if __name__ == "__main__":

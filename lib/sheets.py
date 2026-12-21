@@ -58,11 +58,11 @@ _MOD_SETTINGS_SHEET = "Moderation Settings"
 _MOD_LOGS_SHEET = "Moderation Logs"
 _ADMIN_LOGS_SHEET = "Admin Logs"
 
-_SETTINGS_TTL = 120.0
-_MOD_SETTINGS_TTL = 60.0
-_ADMINS_TTL = 60.0
-_ACCOUNTS_TTL = 15.0
-_META_TTL = 8.0
+_SETTINGS_TTL = 0.25
+_MOD_SETTINGS_TTL = 0.5
+_ADMINS_TTL = 0.5
+_ACCOUNTS_TTL = 0.25
+_META_TTL = 6.0
 
 _client: gspread.Client | None = None
 _spreadsheet: gspread.Spreadsheet | None = None
@@ -175,6 +175,27 @@ def clear_caches():
     _sheet_admin_ids_cache = None
     _sheet_admin_cache_ts = 0.0
     _ensured_month_tabs.clear()
+
+
+def refresh_live_caches(force_reload: bool = True) -> dict:
+    """Clear all in-memory sheet caches in <1ms and optionally warm Accounts/Settings/Admins."""
+    t0 = time.perf_counter()
+    clear_caches()
+    cache_clear_ms = round((time.perf_counter() - t0) * 1000, 3)
+    result: dict = {"cleared": True, "cache_clear_ms": cache_clear_ms}
+    if force_reload:
+        accs = get_all_accounts(force_refresh=True)
+        settings = get_settings(force_refresh=True)
+        admins = get_admins(active_only=True)
+        result.update(
+            {
+                "accounts_count": len(accs),
+                "settings_count": len(settings),
+                "admins_count": len(admins),
+            }
+        )
+    result["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+    return result
 
 
 def _mmt_now() -> datetime:
@@ -582,12 +603,11 @@ def reject_donation(
 def get_all_classes(active_only: bool = True) -> list[str]:
     """
     Returns ordered, deduplicated list of classes listed in Payment Accounts.
-    When active_only=True, only returns classes marked Active with at least
-    one configured payment account number so students only pick valid classes.
+    Reuses get_all_accounts() 250ms micro-cache so edits appear in milliseconds
+    while intra-request lookups stay instant.
     """
     try:
-        ws = get_sheet(_ACCOUNTS_SHEET)
-        records = _table_records(ws, "Class", _ACCOUNTS_HEADERS)
+        records = get_all_accounts()
         classes: list[str] = []
         seen: set[str] = set()
         for r in records:
@@ -612,12 +632,12 @@ def get_all_classes(active_only: bool = True) -> list[str]:
 
 
 def _row_for_class(class_name: str) -> dict | None:
-    """Return the single sheet row dict for a given class, or None."""
+    """Return the single sheet row dict for a given class via the 250ms account micro-cache."""
     try:
-        ws = get_sheet(_ACCOUNTS_SHEET)
-        records = _table_records(ws, "Class", _ACCOUNTS_HEADERS)
+        records = get_all_accounts()
+        target = class_name.strip()
         for r in records:
-            if str(r.get("Class", "")).strip() == class_name.strip():
+            if str(r.get("Class", "")).strip() == target:
                 return r
         return None
     except Exception as e:

@@ -105,6 +105,8 @@ Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အ�
 - **➕ Group / Channel ထည့်မည်** — 1-Tap ဖြင့် Group/Channel ထဲ ထည့်မည်
 - **📜 စည်းကမ်းမှတ်တမ်း** — နောက်ဆုံး ဖျက်သိမ်း/Mute မှတ်တမ်း ၁၀ ခု
 - **📆 Sheets & Charts Sync** — Google Sheet Tab အားလုံးကို Theme၊ Formula နှင့် Graph/Chart များဖြင့် Sync စစ်ဆေးရန်
+- **⚡ Refresh (ms)** — Google Sheets ထဲမှ ငွေလွှဲအကောင့်များ (`Payment Accounts`)၊ Settings နှင့် Telegram Command Menu များ (`/start`, `/donate`, `/accounts`, `/refresh` စသည်) ကို Milliseconds အတွင်း ချက်ချင်း Refresh လုပ်ရန် (`/refresh` command ဖြင့်လည်း ခေါ်နိုင်သည်)
+- *(Bot ထဲတွင် Payment Method ရွေးချယ်ချိန်၊ `/accounts` ကြည့်ရှုချိန်နှင့် KBZPay/WavePay/NUGPay ရွေးချယ်ချိန်တိုင်း Real Brand Logo များကို တိုက်ရိုက်ပြသပေးပါသည်)*
 - **🏆 YYYY Annual** — နှစ်ချုပ် Annual Report Sheet နှင့် Charts ၃ ခု ကြည့်ရှု/Sync လုပ်ရန်
 - *(Group ထဲတွင် Mute ဖြုတ်လိုပါက User ၏ စာကို Reply ပြန်၍ `/unmute` ပို့နိုင်သည်)*
 
