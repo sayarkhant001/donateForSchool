@@ -1144,15 +1144,22 @@ def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eva
         snippet=snippet,
     )
 
-    # 6. Notify school super-admins on NSFW or mute events
+    # 6. Notify school super-admins in Burmese on NSFW or mute events
     if category in ("nsfw_media", "nsfw_text") or muted:
+        cat_mm = {
+            "nsfw_media": "🔞 မသင့်လျော်သော ပုံ/မီဒီယာ",
+            "nsfw_text": "🔞 မသင့်လျော်သော စာသား",
+            "harassment": "🗣️ ဆဲဆို/နှောင့်ယှက်မှု",
+            "link": "🔗 ခွင့်ပြုချက်မရှိသော Link",
+            "banned_word": "🚫 တားမြစ်စကားလုံး",
+        }.get(category, category)
         alert = (
-            f"🚨 <b>K-12 Security Alert</b>\n"
-            f"💬 Chat: {html.escape(chat_title)} (<code>{chat_id}</code>)\n"
-            f"👤 Sender: {html.escape(uname)} (<code>{uid or 'channel'}</code>)\n"
-            f"🏷️ Category: <code>{category}</code>\n"
-            f"📝 Reason: {html.escape(reason)}\n"
-            f"⚡ Action: <code>{action_str}</code>"
+            f"🚨 <b>K-12 လုံခြုံရေး သတိပေးချက်</b>\n"
+            f"💬 Group/Channel: {html.escape(chat_title)} (<code>{chat_id}</code>)\n"
+            f"👤 ပေးပို့သူ: {html.escape(uname)} (<code>{uid or 'channel'}</code>)\n"
+            f"🏷️ အမျိုးအစား: {cat_mm}\n"
+            f"📝 အကြောင်းရင်း: {html.escape(reason)}\n"
+            f"⚡ ဆောင်ရွက်ချက်: <code>{action_str}</code>"
         )
         for admin_id in config.ADMIN_IDS:
             if admin_id != chat_id:

@@ -447,6 +447,20 @@ class TestSheetsIntegration(unittest.TestCase):
         sheets.update_chat_mod_settings(-100999, media_lock=False)
         self.assertFalse(sheets.get_chat_mod_settings(-100999)["media_lock"])
 
+    def test_monitored_chat_categories_and_removal(self):
+        sheets.register_monitored_chat(-100101, "Grade 3 Group", "supergroup", "active")
+        sheets.register_monitored_chat(-100102, "Teachers Room", "group", "active")
+        self.assertTrue(sheets.set_chat_category(-100101, "Primary"))
+        self.assertTrue(sheets.set_chat_category(-100102, "Teachers"))
+
+        self.assertEqual(sheets.get_chat_ids_by_category("Primary"), [-100101])
+        self.assertEqual(sheets.get_chat_ids_by_category("Teachers"), [-100102])
+        self.assertEqual(set(sheets.get_chat_ids_by_category("ALL_CHATS")), {-100101, -100102})
+
+        self.assertTrue(sheets.remove_monitored_chat(-100101))
+        self.assertEqual(sheets.get_chat_ids_by_category("Primary"), [])
+        self.assertEqual(sheets.get_chat_ids_by_category("ALL_CHATS"), [-100102])
+
 
 # ─── 4. K-12 Bilingual Moderation & Link Protection Tests ─────────────────────
 
@@ -694,6 +708,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.orig_edit = app.bot.edit_message_text
         self.orig_restrict = app.bot.restrict_chat_member
         self.orig_get_chat = app.bot.get_chat
+        self.orig_copy = app.bot.copy_message
 
         app.bot.send_message = MagicMock(return_value=MagicMock(message_id=777))
         app.bot.send_document = MagicMock()
@@ -701,6 +716,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.bot.answer_callback_query = MagicMock()
         app.bot.edit_message_text = MagicMock()
         app.bot.restrict_chat_member = MagicMock()
+        app.bot.copy_message = MagicMock()
         app.bot.get_chat = MagicMock(return_value=_make_chat(-100888999, "supergroup", "G10 Homework"))
         app.bot.get_me = MagicMock(return_value=MagicMock(id=888888, username="khantsschoolassistantbot"))
         member_ok = MagicMock()
@@ -721,6 +737,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.bot.edit_message_text = self.orig_edit
         app.bot.restrict_chat_member = self.orig_restrict
         app.bot.get_chat = self.orig_get_chat
+        app.bot.copy_message = self.orig_copy
         self.ss_patcher.stop()
         sheets.clear_caches()
 
@@ -797,18 +814,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         sent_doc = app.bot.send_document.call_args[0][1]
         self.assertTrue(sent_doc.read().startswith(b"%PDF"))
 
-    def test_admin_mod_settings_and_webhook_dispatch(self):
-        admin_uid = 999001
-        # Admin can toggle GLOBAL setting via callback
-        call_tog = MagicMock()
-        call_tog.id = "cb_mod"
-        call_tog.from_user = _make_user(admin_uid, "Admin", "", "admin")
-        call_tog.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=99)
-        call_tog.data = "mod_toggle:GLOBAL:media_lock"
-        app.handle_callback(call_tog)
-        self.assertTrue(sheets.get_chat_mod_settings("GLOBAL")["media_lock"])
-        app.bot.edit_message_text.assert_called_once()
-
+    def test_webhook_dispatch_and_non_admin_guard(self):
         # Non-admin cannot access /mod_status
         non_admin_msg = _make_message(text="/mod_status", chat_type="private", chat_id=1001, user_id=1001)
         app.cmd_mod_status(non_admin_msg)
@@ -855,7 +861,6 @@ class TestEndToEndBotFlows(unittest.TestCase):
             app.handle_text(_make_message(text="Daw Mya Mya", chat_type="private", chat_id=uid_donor, user_id=uid_donor))
             mock_gen.assert_called_once()
             _, kwargs = mock_gen.call_args
-            # Must take student-entered amount (25000), NOT SS amount (50000), and issue-time date_str=""
             self.assertEqual(kwargs["amount"], "25000")
             self.assertEqual(kwargs["date_str"], "")
             self.assertEqual(kwargs["name"], "Daw Mya Mya")
@@ -863,50 +868,6 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.assertEqual(state.get_step(uid_donor), "idle")
         app.bot.send_document.assert_called_once()
         self.assertTrue(app.bot.send_document.call_args[0][1].read().startswith(b"%PDF"))
-
-    def test_admin_allowword_whitelist_overrides_builtin(self):
-        admin_uid = 999001
-        # Normally 'nudes' is blocked
-        stud_msg = _make_message(text="Discuss nudes safety lesson", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=301)
-        app.handle_group_message(stud_msg)
-        app.bot.delete_message.assert_called_with(-100555666, 301)
-        app.bot.delete_message.reset_mock()
-
-        # Admin whitelists 'nudes'
-        app.handle_group_message(_make_message(text="/allowword nudes", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=302))
-        app.handle_group_message(_make_message(text="Discuss nudes safety lesson", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=303))
-        app.bot.delete_message.assert_not_called()
-
-        # Admin removes whitelist -> blocked again
-        app.handle_group_message(_make_message(text="/unallowword nudes", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=304))
-        app.handle_group_message(_make_message(text="Discuss nudes safety lesson", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=305))
-        app.bot.delete_message.assert_called_with(-100555666, 305)
-
-    def test_group_admin_banword_and_media_lock(self):
-        admin_uid = 999001
-        # Admin runs /banword in group
-        ban_cmd = _make_message(text="/banword badphrase", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=201)
-        app.handle_group_message(ban_cmd)
-        self.assertIn("badphrase", app.bot.send_message.call_args[0][1])
-
-        # Non-admin uses that newly banned phrase -> deleted!
-        stud_msg = _make_message(text="hello badphrase here", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=202)
-        app.handle_group_message(stud_msg)
-        app.bot.delete_message.assert_called_with(-100555666, 202)
-
-        # Admin unbans it
-        unban_cmd = _make_message(text="/unbanword badphrase", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=203)
-        app.handle_group_message(unban_cmd)
-        self.assertEqual(sheets.get_custom_banned_words(), [])
-
-        # Enable media_lock -> non-admin photo blocked even if clean receipt
-        sheets.update_chat_mod_settings(-100555666, media_lock=True)
-        photo_msg = _make_message(
-            chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=204,
-            photo=[MagicMock(file_id="p_ok", file_size=500)],
-        )
-        app.handle_group_message(photo_msg)
-        app.bot.delete_message.assert_called_with(-100555666, 204)
 
     def test_http_webhook_secret_validation(self):
         class FakeHandler(app.handler):
@@ -936,32 +897,35 @@ class TestEndToEndBotFlows(unittest.TestCase):
             },
         }).encode("utf-8")
 
-        # Wrong secret -> 403
         bad_h = FakeHandler({"X-Telegram-Bot-Api-Secret-Token": "wrong", "Content-Length": str(len(payload))}, payload)
         bad_h.do_POST()
         self.assertEqual(bad_h.status_code, 403)
         app.bot.delete_message.assert_not_called()
 
-        # Valid secret -> 200 + link deleted
         ok_h = FakeHandler({"X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret", "Content-Length": str(len(payload))}, payload)
         ok_h.do_POST()
         self.assertEqual(ok_h.status_code, 200)
         app.bot.delete_message.assert_called_with(-100555666, 91)
 
-    def test_button_driven_dm_and_admin_panel_flows(self):
+    def test_burmese_admin_panel_categories_and_targeted_media_broadcast(self):
         uid = 5050
         admin_uid = 999001
 
-        # 1. Student taps persistent bottom buttons (no slash commands!)
+        # 1. Student taps bottom buttons
         app.handle_text(_make_message(text=MSG.BTN_DONATE, chat_type="private", chat_id=uid, user_id=uid))
         self.assertIn("Welcome to School Bot", app.bot.send_message.call_args[0][1])
 
         app.handle_text(_make_message(text=MSG.BTN_CANCEL, chat_type="private", chat_id=uid, user_id=uid))
         self.assertEqual(state.get_step(uid), "idle")
 
-        # 2. Admin taps Admin Panel button -> opens inline dashboard
+        # 2. Admin opens Burmese Admin Panel (no detailed settings/keyword-editing buttons!)
         app.handle_text(_make_message(text=MSG.BTN_ADMIN_PANEL, chat_type="private", chat_id=admin_uid, user_id=admin_uid))
-        self.assertIn("Admin Control Panel", app.bot.send_message.call_args[0][1])
+        panel_text = app.bot.send_message.call_args[0][1]
+        panel_kb = app.bot.send_message.call_args[1]["reply_markup"]
+        self.assertIn("Admin ထိန်းချုပ်ခန်းမ", panel_text)
+        panel_cbs = [btn.callback_data for row in panel_kb.keyboard for btn in row]
+        self.assertNotIn("adm_keywords", panel_cbs)
+        self.assertNotIn("adm_test_mod", panel_cbs)
 
         def _cb(data_str):
             c = MagicMock()
@@ -971,44 +935,61 @@ class TestEndToEndBotFlows(unittest.TestCase):
             c.data = data_str
             return c
 
-        # 3. Admin navigates Stats -> Keywords -> Add Ban -> Remove Ban via tap -> Test Filter
-        app.handle_callback(_cb("adm_stats"))
-        app.bot.edit_message_text.assert_called()
+        # 3. Register and categorize chats into Primary, Middle, High, Schoolwide, Teachers
+        sheets.register_monitored_chat(-100111, "G2 Room", "supergroup", "active")
+        sheets.register_monitored_chat(-100222, "G7 Room", "supergroup", "active")
+        sheets.register_monitored_chat(-100333, "G10 Room", "supergroup", "active")
+        sheets.register_monitored_chat(-100444, "Main Channel", "channel", "active")
+        sheets.register_monitored_chat(-100555, "Teachers Group", "group", "active")
 
-        app.handle_callback(_cb("kw_add_ban"))
-        self.assertEqual(state.get_step(admin_uid), "admin_add_banword")
-        app.handle_text(_make_message(text="scamword", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
-        self.assertIn("scamword", sheets.get_custom_banned_words())
+        app.handle_callback(_cb("chat_setcat:-100111:Primary"))
+        app.handle_callback(_cb("chat_setcat:-100222:Middle"))
+        app.handle_callback(_cb("chat_setcat:-100333:High"))
+        app.handle_callback(_cb("chat_setcat:-100444:Schoolwide"))
+        app.handle_callback(_cb("chat_setcat:-100555:Teachers"))
 
-        app.handle_callback(_cb("kw_rm_ban:0"))
-        self.assertNotIn("scamword", sheets.get_custom_banned_words())
+        # Check view has NO detailed toggle buttons
+        cat_kb = app.bot.edit_message_text.call_args[1]["reply_markup"]
+        cat_cbs = [btn.callback_data for row in cat_kb.keyboard for btn in row]
+        self.assertFalse(any(cb.startswith("mod_toggle:") for cb in cat_cbs))
+        self.assertIn("chat_remove:-100555", cat_cbs)
 
-        app.handle_callback(_cb("adm_test_mod"))
-        self.assertEqual(state.get_step(admin_uid), "admin_test_mod")
-        app.handle_text(_make_message(text="https://test.com", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
-        self.assertIn("YES", app.bot.send_message.call_args[0][1])
+        # 4. Targeted photo broadcast to Primary only
+        app.handle_callback(_cb("adm_broadcast"))
+        app.handle_callback(_cb("bc_target:Primary"))
+        self.assertEqual(state.get_step(admin_uid), "admin_broadcast")
 
-    def test_homework_mode_allows_pdfs_and_hw_photos_while_blocking_links_and_nsfw(self):
-        admin_uid = 999001
+        bc_photo = _make_message(
+            chat_type="private", chat_id=admin_uid, user_id=admin_uid, message_id=801,
+            caption="Primary photo notice", photo=[MagicMock(file_id="bc_p1", file_size=500)],
+        )
+        app.handle_photo(bc_photo)
+        app.bot.copy_message.assert_called_once_with(chat_id=-100111, from_chat_id=admin_uid, message_id=801)
+        self.assertIn("Broadcast ပေးပို့ပြီးပါပြီ", app.bot.send_message.call_args[0][1])
+
+        # 5. Targeted PDF/document broadcast to Teachers only
+        app.bot.copy_message.reset_mock()
+        app.handle_callback(_cb("bc_target:Teachers"))
+        pdf_doc = MagicMock(file_name="Notice.pdf", mime_type="application/pdf", file_size=1234, thumbnail=None)
+        bc_pdf = _make_message(
+            chat_type="private", chat_id=admin_uid, user_id=admin_uid, message_id=802,
+            caption="Teachers PDF", document=pdf_doc,
+        )
+        app.handle_private_media(bc_pdf)
+        app.bot.copy_message.assert_called_once_with(chat_id=-100555, from_chat_id=admin_uid, message_id=802)
+
+        # 6. Targeted text broadcast to ALL_CHATS (after removing Middle chat)
+        app.bot.copy_message.reset_mock()
+        app.handle_callback(_cb("chat_remove:-100222"))
+        app.handle_callback(_cb("bc_target:ALL_CHATS"))
+        app.handle_text(_make_message(text="Schoolwide text alert", chat_type="private", chat_id=admin_uid, user_id=admin_uid, message_id=803))
+        called_targets = {c.kwargs["chat_id"] for c in app.bot.copy_message.call_args_list}
+        self.assertEqual(called_targets, {-100111, -100333, -100444, -100555})
+
+    def test_default_k12_guard_allows_homework_pdfs_and_blocks_links_and_nsfw(self):
         hw_chat_id = -100777111
 
-        def _cb(data_str):
-            c = MagicMock()
-            c.id = f"cb_{data_str}"
-            c.from_user = _make_user(admin_uid, "Admin", "", "admin")
-            c.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=500)
-            c.data = data_str
-            return c
-
-        # 1. Admin taps "📚 Homework" preset for hw_chat_id
-        app.handle_callback(_cb(f"mod_preset:{hw_chat_id}:homework"))
-        cfg = sheets.get_chat_mod_settings(hw_chat_id)
-        self.assertTrue(cfg["homework_mode"])
-        self.assertFalse(cfg["media_lock"])
-        self.assertTrue(cfg["links_admin_only"])
-        self.assertTrue(cfg["nude_proof"])
-
-        # 2. Student sends a PDF homework file (even with thumbnail) -> ALLOWED!
+        # 1. Student sends a PDF homework file -> ALLOWED automatically!
         pdf_doc = MagicMock()
         pdf_doc.file_name = "Grade9_Math_Homework.pdf"
         pdf_doc.mime_type = "application/pdf"
@@ -1018,10 +999,10 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.handle_group_message(pdf_msg)
         app.bot.delete_message.assert_not_called()
 
-        # 3. Student sends a warm-lit homework photo on a desk (30% bright paper + warm wood background) -> ALLOWED!
+        # 2. Student sends a warm-lit homework photo on a desk -> ALLOWED!
         im = Image.new("RGB", (200, 200), (195, 145, 110))
         d = ImageDraw.Draw(im)
-        d.rectangle([40, 40, 160, 160], fill=(242, 242, 238))  # white notebook paper (~36% white ratio)
+        d.rectangle([40, 40, 160, 160], fill=(242, 242, 238))
         hw_buf = io.BytesIO()
         im.save(hw_buf, format="JPEG")
         app.bot.download_file.return_value = hw_buf.getvalue()
@@ -1032,7 +1013,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.handle_group_message(hw_photo)
         app.bot.delete_message.assert_not_called()
 
-        # 4. Student sends an NSFW PDF filename -> STILL BLOCKED!
+        # 3. Student sends NSFW PDF filename -> BLOCKED!
         bad_pdf = MagicMock()
         bad_pdf.file_name = "nude_leaks.pdf"
         bad_pdf.mime_type = "application/pdf"
@@ -1041,7 +1022,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.handle_group_message(_make_message(chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=403, document=bad_pdf))
         app.bot.delete_message.assert_called_with(hw_chat_id, 403)
 
-        # 5. Student sends a PDF with spam link in caption -> STILL BLOCKED!
+        # 4. Student sends PDF with spam link in caption -> BLOCKED!
         cap_pdf = _make_message(
             chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=404,
             document=pdf_doc, caption="Download answers https://spam-site.com",
@@ -1049,12 +1030,7 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.handle_group_message(cap_pdf)
         app.bot.delete_message.assert_called_with(hw_chat_id, 404)
 
-        # 6. Admin switches group to "🔒 Lockdown" -> even clean PDF blocked!
-        app.handle_callback(_cb(f"mod_preset:{hw_chat_id}:lockdown"))
-        app.handle_group_message(_make_message(chat_type="supergroup", chat_id=hw_chat_id, user_id=1001, message_id=405, document=pdf_doc))
-        app.bot.delete_message.assert_called_with(hw_chat_id, 405)
-
-    def test_quick_add_deep_links_register_and_onboarding_card(self):
+    def test_quick_add_deep_links_register_and_burmese_onboarding_card(self):
         admin_uid = 999001
 
         def _cb(data_str):
@@ -1065,14 +1041,12 @@ class TestEndToEndBotFlows(unittest.TestCase):
             c.data = data_str
             return c
 
-        # 1. Quick-Add view includes official startgroup & startchannel deep links with admin rights
         app.handle_callback(_cb("adm_add_chat"))
         kb = app.bot.edit_message_text.call_args[1]["reply_markup"]
         urls = [btn.url for row in kb.keyboard for btn in row if getattr(btn, "url", None)]
         self.assertTrue(any("startgroup=guard&admin=delete_messages+restrict_members" in u for u in urls), urls)
         self.assertTrue(any("startchannel&admin=delete_messages+post_messages+edit_messages" in u for u in urls), urls)
 
-        # 2. Manual registration via forwarded channel post or ID/username
         app.handle_callback(_cb("adm_register_chat"))
         self.assertEqual(state.get_step(admin_uid), "admin_register_chat")
         fwd_msg = _make_message(text="fwd post", chat_type="private", chat_id=admin_uid, user_id=admin_uid)
@@ -1081,7 +1055,6 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.assertEqual(state.get_step(admin_uid), "idle")
         self.assertIn("G10 Homework", app.bot.send_message.call_args[0][1])
 
-        # 3. my_chat_member addition triggers 1-tap onboarding card with presets
         adm_member = MagicMock()
         adm_member.status = "administrator"
         adm_member.can_delete_messages = True
@@ -1097,10 +1070,10 @@ class TestEndToEndBotFlows(unittest.TestCase):
         onboard_text = app.bot.send_message.call_args[0][1]
         onboard_kb = app.bot.send_message.call_args[1]["reply_markup"]
         self.assertIn("Grade 11 Physics", onboard_text)
+        self.assertIn("K-12 လုံခြုံရေး ချိတ်ဆက်ပြီးပါပြီ", onboard_text)
         cbs = [btn.callback_data for row in onboard_kb.keyboard for btn in row]
-        self.assertIn("mod_preset:-100999777:homework", cbs)
-        self.assertIn("mod_preset:-100999777:standard", cbs)
-        self.assertIn("mod_preset:-100999777:lockdown", cbs)
+        for cat in ("Primary", "Middle", "High", "Schoolwide", "Teachers"):
+            self.assertIn(f"chat_setcat:-100999777:{cat}", cbs)
 
 
 if __name__ == "__main__":

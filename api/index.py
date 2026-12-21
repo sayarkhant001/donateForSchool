@@ -240,39 +240,42 @@ def _send_certificate_for_user(
         bot.send_message(chat_id, MSG.CERTIFICATE_FAILED)
 
 
-# ─── Moderation Management Helpers ───────────────────────────────────────────
+# ─── Admin & Category Helpers (Burmese UI) ───────────────────────────────────
 
-def _mod_target_label(target_id: str) -> str:
-    if target_id == "GLOBAL":
-        return "🌐 All Chats (GLOBAL Default)"
-    for c in sheets.get_monitored_chats():
-        if str(c.get("Chat ID", "")) == target_id:
-            return f"💬 {c.get('Title', target_id)} ({target_id})"
-    return f"💬 Chat {target_id}"
+_BC_TARGET_LABELS = {
+    "ALL_CHATS": "📢 Group/Channel အားလုံး",
+    "Primary": "🧒 မူလတန်း (Primary)",
+    "Middle": "📘 အလယ်တန်း (Middle)",
+    "High": "🎓 အထက်တန်း (High)",
+    "Schoolwide": "🏫 တစ်ကျောင်းလုံး (Schoolwide)",
+    "Teachers": "👩‍🏫 ဆရာ/ဆရာမများ (Teachers)",
+    "USERS": "👤 Bot DM အသုံးပြုသူအားလုံး",
+    "EVERYONE": "🌟 အားလုံး (Chats + Bot DM Users)",
+}
+
+
+def _category_label(cat: str) -> str:
+    return MSG.CATEGORY_LABELS.get(cat, "⚪ အမျိုးအစား မသတ်မှတ်ရသေး")
 
 
 def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
     text = (
-        "👨‍💼 <b>Admin Control Panel</b>\n"
+        "👨‍💼 <b>Admin ထိန်းချုပ်ခန်းမ</b>\n"
         "─────────────────────\n"
         "အသုံးပြုလိုသော လုပ်ဆောင်ချက်ကို ခလုတ်နှိပ်၍ ရွေးချယ်ပါ 👇"
     )
     kb = telebot.types.InlineKeyboardMarkup(row_width=2)
     kb.add(
-        telebot.types.InlineKeyboardButton("📊 စာရင်း (Stats)", callback_data="adm_stats"),
-        telebot.types.InlineKeyboardButton("💳 အကောင့်များ", callback_data="adm_accounts"),
+        telebot.types.InlineKeyboardButton("📊 စာရင်းအင်း", callback_data="adm_stats"),
+        telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
     )
     kb.add(
         telebot.types.InlineKeyboardButton("📢 Broadcast ပို့မည်", callback_data="adm_broadcast"),
-        telebot.types.InlineKeyboardButton("📜 မှတ်တမ်းများ (Logs)", callback_data="adm_logs"),
+        telebot.types.InlineKeyboardButton("📜 စည်းကမ်းမှတ်တမ်း", callback_data="adm_logs"),
     )
     kb.add(
-        telebot.types.InlineKeyboardButton("🛡️ ကျောင်းလုံခြုံရေး (Groups & Channels)", callback_data="mod_chats"),
+        telebot.types.InlineKeyboardButton("📂 Group / Channel များ", callback_data="mod_chats"),
         telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
-    )
-    kb.add(
-        telebot.types.InlineKeyboardButton("🚫 စကားလုံး စီမံခန့်ခွဲမှု (Keywords)", callback_data="adm_keywords"),
-        telebot.types.InlineKeyboardButton("🧪 စာသား စမ်းသပ်မည်", callback_data="adm_test_mod"),
     )
     return text, kb
 
@@ -316,8 +319,8 @@ def _build_accounts_text() -> str:
 def _build_mod_logs_text() -> str:
     logs = sheets.get_recent_mod_logs(limit=10)
     if not logs:
-        return "📭 No moderation violations recorded yet."
-    lines = ["📜 <b>Recent Moderation Logs</b>", "─────────────────────"]
+        return "📭 စည်းကမ်းချိုးဖောက်မှု မှတ်တမ်း မရှိသေးပါ။"
+    lines = ["📜 <b>နောက်ဆုံး စည်းကမ်းမှတ်တမ်းများ</b>", "─────────────────────"]
     for row in logs:
         lines.append(
             f"• <b>{html.escape(str(row.get('Category', '')))}</b> | "
@@ -328,48 +331,37 @@ def _build_mod_logs_text() -> str:
     return "\n".join(lines)
 
 
-def _build_keywords_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
-    banned = sheets.get_custom_banned_words()
-    allowed = sheets.get_custom_allowed_words()
-    ban_preview = ", ".join(f"<code>{html.escape(w)}</code>" for w in banned) if banned else "<i>(None added)</i>"
-    allow_preview = ", ".join(f"<code>{html.escape(w)}</code>" for w in allowed) if allowed else "<i>(None added)</i>"
+def _build_broadcast_target_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    counts = {cat: len(sheets.get_chat_ids_by_category(cat)) for cat in sheets.CHAT_CATEGORIES}
+    all_chats_cnt = len(sheets.get_chat_ids_by_category("ALL_CHATS"))
     text = (
-        "🚫 <b>Keyword & Whitelist Manager</b>\n"
+        "📢 <b>Broadcast ပေးပို့မည့် အုပ်စုကို ရွေးချယ်ပါ</b>\n"
         "─────────────────────\n"
-        f"<b>Custom Blocked ({len(banned)}):</b>\n{ban_preview}\n\n"
-        f"<b>Whitelisted ({len(allowed)}):</b>\n{allow_preview}\n\n"
-        "💡 Built-in EN/MM/Zawgyi/Burglish filters are always active unless whitelisted."
+        "ပေးပို့လိုသော အတန်းအုပ်စု သို့မဟုတ် အသုံးပြုသူအုပ်စုကို ရွေးချယ်ပါ 👇\n"
+        "(စာသား၊ ဓာတ်ပုံ၊ ဗီဒီယို၊ PDF ဖိုင် နှင့် အသံဖိုင်များ ပေးပို့နိုင်ပါသည်)"
     )
     kb = telebot.types.InlineKeyboardMarkup(row_width=2)
     kb.add(
-        telebot.types.InlineKeyboardButton("➕ Add Blocked Word", callback_data="kw_add_ban"),
-        telebot.types.InlineKeyboardButton("➖ Remove Blocked", callback_data="kw_rm_ban_menu"),
+        telebot.types.InlineKeyboardButton(f"📢 Group/Channel အားလုံး ({all_chats_cnt})", callback_data="bc_target:ALL_CHATS"),
     )
     kb.add(
-        telebot.types.InlineKeyboardButton("➕ Add Whitelist Word", callback_data="kw_add_allow"),
-        telebot.types.InlineKeyboardButton("➖ Remove Whitelist", callback_data="kw_rm_allow_menu"),
+        telebot.types.InlineKeyboardButton(f"🧒 မူလတန်း ({counts['Primary']})", callback_data="bc_target:Primary"),
+        telebot.types.InlineKeyboardButton(f"📘 အလယ်တန်း ({counts['Middle']})", callback_data="bc_target:Middle"),
     )
-    kb.add(telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"))
-    return text, kb
-
-
-def _build_word_remove_view(kind: str) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
-    words = sheets.get_custom_banned_words() if kind == "ban" else sheets.get_custom_allowed_words()
-    label = "Blocked" if kind == "ban" else "Whitelisted"
-    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
-    if not words:
-        text = f"📭 No custom {label.lower()} words to remove."
-    else:
-        text = f"➖ <b>Tap a {label} word to remove:</b>"
-        btns = [
-            telebot.types.InlineKeyboardButton(
-                f"🗑️ {w[:24]}",
-                callback_data=f"kw_rm_{kind}:{idx}",
-            )
-            for idx, w in enumerate(words[:30])
-        ]
-        kb.add(*btns)
-    kb.add(telebot.types.InlineKeyboardButton("⬅️ Back to Keywords", callback_data="adm_keywords"))
+    kb.add(
+        telebot.types.InlineKeyboardButton(f"🎓 အထက်တန်း ({counts['High']})", callback_data="bc_target:High"),
+        telebot.types.InlineKeyboardButton(f"🏫 တစ်ကျောင်းလုံး ({counts['Schoolwide']})", callback_data="bc_target:Schoolwide"),
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton(f"👩‍🏫 ဆရာ/ဆရာမများ ({counts['Teachers']})", callback_data="bc_target:Teachers"),
+        telebot.types.InlineKeyboardButton("👤 Bot DM သုံးသူများ", callback_data="bc_target:USERS"),
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton("🌟 အားလုံး (Chats + Bot DM)", callback_data="bc_target:EVERYONE"),
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+    )
     return text, kb
 
 
@@ -378,272 +370,105 @@ def _build_add_chat_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
     group_url = f"https://t.me/{bot_uname}?startgroup=guard&admin=delete_messages+restrict_members"
     channel_url = f"https://t.me/{bot_uname}?startchannel&admin=delete_messages+post_messages+edit_messages"
     text = (
-        "➕ <b>Quick-Add Group or Channel</b>\n"
+        "➕ <b>Group / Channel အသစ် ထည့်သွင်းရန်</b>\n"
         "─────────────────────\n"
-        "အောက်ပါ ခလုတ်ကို နှိပ်လိုက်ရုံဖြင့် Admin Permission များ (Delete + Restrict) အလိုအလျောက် ရွေးချယ်ပြီးသားဖြင့် Group/Channel ထဲသို့ တစ်ခါတည်း ထည့်သွင်းနိုင်ပါသည် 👇\n\n"
-        "1️⃣ <b>Add to Group</b> — Group ရွေးပြီး တစ်ချက်နှိပ်ရုံဖြင့် Admin ခန့်ပြီးသား ဖြစ်မည်။\n"
-        "2️⃣ <b>Add to Channel</b> — Channel ရွေးပြီး တစ်ချက်နှိပ်ရုံဖြင့် Admin ခန့်ပြီးသား ဖြစ်မည်။\n"
-        "3️⃣ <b>Register Existing Chat</b> — Bot ထည့်ပြီးသား Group/Channel ကို ချက်ချင်း စာရင်းသွင်းရန်။"
+        "အောက်ပါ ခလုတ်ကို နှိပ်လိုက်ရုံဖြင့် Admin Permission များ (Delete + Restrict) အလိုအလျောက် ရွေးချယ်ပြီးသားဖြင့် Group/Channel ထဲသို့ ထည့်သွင်းနိုင်ပါသည် 👇\n\n"
+        "1️⃣ <b>Group ထည့်မည်</b> — Group ရွေးပြီး တစ်ချက်နှိပ်ရုံဖြင့် Admin ခန့်ပြီးသား ဖြစ်မည်။\n"
+        "2️⃣ <b>Channel ထည့်မည်</b> — Channel ရွေးပြီး တစ်ချက်နှိပ်ရုံဖြင့် Admin ခန့်ပြီးသား ဖြစ်မည်။\n"
+        "3️⃣ <b>ရှိပြီးသား Chat စာရင်းသွင်းမည်</b> — Bot ထည့်ပြီးသား Chat ကို အုပ်စုသတ်မှတ်ရန်။"
     )
     kb = telebot.types.InlineKeyboardMarkup(row_width=1)
     kb.add(
-        telebot.types.InlineKeyboardButton("➕ Add to Group (Auto-Admin)", url=group_url),
-        telebot.types.InlineKeyboardButton("📢 Add to Channel (Auto-Admin)", url=channel_url),
-        telebot.types.InlineKeyboardButton("🔗 Register Existing Chat (@username / Forward)", callback_data="adm_register_chat"),
-        telebot.types.InlineKeyboardButton("🛡️ Protected Chats", callback_data="mod_chats"),
-        telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"),
+        telebot.types.InlineKeyboardButton("➕ Group ထည့်မည် (Admin အလိုအလျောက်)", url=group_url),
+        telebot.types.InlineKeyboardButton("📢 Channel ထည့်မည် (Admin အလိုအလျောက်)", url=channel_url),
+        telebot.types.InlineKeyboardButton("🔗 ရှိပြီးသား Chat စာရင်းသွင်းမည်", callback_data="adm_register_chat"),
+        telebot.types.InlineKeyboardButton("📂 Group / Channel များ", callback_data="mod_chats"),
+        telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
     )
     return text, kb
 
 
 def _build_mod_chats_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
-    chats = sheets.get_monitored_chats()
+    chats = sheets.get_monitored_chats(active_only=True)
     kb = telebot.types.InlineKeyboardMarkup(row_width=1)
-    kb.add(telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည် (Quick Add)", callback_data="adm_add_chat"))
-    kb.add(telebot.types.InlineKeyboardButton("🌐 GLOBAL Default (All Chats)", callback_data="mod_select:GLOBAL"))
+    kb.add(telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"))
     for c in chats:
         cid_str = str(c.get("Chat ID", "")).strip()
-        title = str(c.get("Title", cid_str))[:35]
+        title = str(c.get("Title", cid_str))[:28]
         ctype = str(c.get("Type", ""))
+        cat = str(c.get("Category", "")).strip()
         icon = "📢" if ctype == "channel" else "💬"
-        kb.add(telebot.types.InlineKeyboardButton(f"{icon} {title} ({cid_str})", callback_data=f"mod_select:{cid_str}"))
-    kb.add(telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"))
+        cat_tag = _category_label(cat).split(" ")[0] if cat in MSG.CATEGORY_LABELS else "⚪"
+        kb.add(telebot.types.InlineKeyboardButton(f"{icon} {title} [{cat_tag}]", callback_data=f"chat_view:{cid_str}"))
+    kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
     text = (
-        f"🛡️ <b>Protected Groups & Channels ({len(chats)})</b>\n"
+        f"📂 <b>စာရင်းသွင်းထားသော Group နှင့် Channel များ ({len(chats)})</b>\n"
         "─────────────────────\n"
-        "စည်းမျဉ်း ပြင်ဆင်လိုသော Group/Channel (သို့) GLOBAL ကို ရွေးချယ်ပါ 👇"
+        "🛡️ K-12 အကာအကွယ် (Admin-Only Link, EN/MM ဆဲဆိုမှုတားဆီးရေး, Nude-Proof, PDF/Homework ခွင့်ပြု) အလိုအလျောက် အလုပ်လုပ်နေပါသည်။\n\n"
+        "အမျိုးအစား (Category) ပြောင်းရန် သို့မဟုတ် ဖယ်ရှားရန် Chat ကို ရွေးချယ်ပါ 👇"
     )
     return text, kb
 
 
-def _build_mod_settings_view(target_id: str, show_back: bool = False) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
-    cfg = sheets.get_chat_mod_settings(target_id)
-    label = _mod_target_label(target_id)
-
-    def _badge(v: bool) -> str:
-        return "✅ ON" if v else "❌ OFF"
-
-    mode_label = (
-        "🔒 Strict Lockdown (No Media)" if cfg.get("media_lock")
-        else ("📚 Homework Mode (PDFs & Clean Photos)" if cfg.get("homework_mode") else "🛡️ Standard K-12 Safe")
-    )
+def _build_chat_category_view(target_id: str, show_back: bool = True) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    title = target_id
+    ctype = "group"
+    current_cat = ""
+    for c in sheets.get_monitored_chats(active_only=True):
+        if str(c.get("Chat ID", "")).strip() == target_id:
+            title = str(c.get("Title", target_id))
+            ctype = str(c.get("Type", "group"))
+            current_cat = str(c.get("Category", "")).strip()
+            break
 
     perm_line = ""
-    if target_id != "GLOBAL" and target_id.lstrip("-").isdigit():
+    if target_id.lstrip("-").isdigit():
         try:
             perms = security.get_bot_chat_permissions(bot, int(target_id))
             if perms.get("ok"):
                 if perms["is_admin"] and perms["can_delete_messages"]:
-                    perm_line = "\n🤖 Bot Permissions: <b>✅ Admin + Can Delete</b>"
+                    perm_line = "✅ Admin (ဖျက်ခွင့် + ကန့်သတ်ခွင့် ရှိ)"
                 elif perms["is_admin"]:
-                    perm_line = "\n🤖 Bot Permissions: <b>⚠️ Admin (Missing Delete!)</b>"
+                    perm_line = "⚠️ Admin (Delete Messages ခွင့်ပြုချက် လိုအပ်)"
                 else:
-                    perm_line = "\n🤖 Bot Permissions: <b>❌ Not Admin (Promote Bot!)</b>"
+                    perm_line = "❌ Admin မဟုတ်သေးပါ (Admin ခန့်ပေးပါ)"
         except Exception:
             pass
 
     text = (
-        f"🛡️ <b>K-12 Security Settings</b>\n"
-        f"📌 Target: <b>{html.escape(label)}</b>\n"
-        f"🎛️ Profile: <b>{mode_label}</b>{perm_line}\n"
-        f"─────────────────────\n"
-        f"🔗 Admin-Only Links: <b>{_badge(cfg['links_admin_only'])}</b>\n"
-        f"🗣️ Harassment Proof (EN+MM): <b>{_badge(cfg['harassment_proof'])}</b>\n"
-        f"🔞 Nude-Proof Media: <b>{_badge(cfg['nude_proof'])}</b>\n"
-        f"📚 Homework Mode (Allow PDFs/HW): <b>{_badge(cfg.get('homework_mode', False))}</b>\n"
-        f"🔒 Strict Media Lock (No Media): <b>{_badge(cfg['media_lock'])}</b>\n"
-        f"📢 Warn in Group Chat: <b>{_badge(cfg['warn_in_chat'])}</b>\n"
-        f"🔇 Auto-Mute Strikes: <b>{cfg['auto_mute_strikes'] or 'OFF'}</b>"
+        f"💬 <b>{html.escape(title)}</b>\n"
+        f"🆔 ID: <code>{html.escape(target_id)}</code> | အမျိုးအစား: {html.escape(ctype)}\n"
+        f"📂 လက်ရှိအုပ်စု: <b>{_category_label(current_cat)}</b>\n"
+        + (f"🤖 Bot အခြေအနေ: {perm_line}\n" if perm_line else "")
+        + "─────────────────────\n"
+        "👇 Broadcast အတွက် အုပ်စု (Category) ရွေးချယ်ပါ -"
     )
-
-    kb = telebot.types.InlineKeyboardMarkup(row_width=3)
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
     kb.add(
-        telebot.types.InlineKeyboardButton("🛡️ Standard", callback_data=f"mod_preset:{target_id}:standard"),
-        telebot.types.InlineKeyboardButton("📚 Homework", callback_data=f"mod_preset:{target_id}:homework"),
-        telebot.types.InlineKeyboardButton("🔒 Lockdown", callback_data=f"mod_preset:{target_id}:lockdown"),
+        telebot.types.InlineKeyboardButton("🧒 မူလတန်း", callback_data=f"chat_setcat:{target_id}:Primary"),
+        telebot.types.InlineKeyboardButton("📘 အလယ်တန်း", callback_data=f"chat_setcat:{target_id}:Middle"),
     )
-    kb.row_width = 1
     kb.add(
-        telebot.types.InlineKeyboardButton(
-            f"🔗 Admin-Only Links: {_badge(cfg['links_admin_only'])}",
-            callback_data=f"mod_toggle:{target_id}:links_admin_only",
-        ),
-        telebot.types.InlineKeyboardButton(
-            f"🗣️ Harassment Proof (EN+MM): {_badge(cfg['harassment_proof'])}",
-            callback_data=f"mod_toggle:{target_id}:harassment_proof",
-        ),
-        telebot.types.InlineKeyboardButton(
-            f"🔞 Nude-Proof Media: {_badge(cfg['nude_proof'])}",
-            callback_data=f"mod_toggle:{target_id}:nude_proof",
-        ),
-        telebot.types.InlineKeyboardButton(
-            f"📚 Homework Mode (PDFs & Clean Photos): {_badge(cfg.get('homework_mode', False))}",
-            callback_data=f"mod_toggle:{target_id}:homework_mode",
-        ),
-        telebot.types.InlineKeyboardButton(
-            f"🔒 Strict Media Lock (No Media): {_badge(cfg['media_lock'])}",
-            callback_data=f"mod_toggle:{target_id}:media_lock",
-        ),
-        telebot.types.InlineKeyboardButton(
-            f"📢 Warn in Chat: {_badge(cfg['warn_in_chat'])}",
-            callback_data=f"mod_toggle:{target_id}:warn_in_chat",
-        ),
-        telebot.types.InlineKeyboardButton(
-            f"🔇 Auto-Mute Strikes: {cfg['auto_mute_strikes'] or 'OFF'} (Tap to cycle)",
-            callback_data=f"mod_strikes:{target_id}",
-        ),
+        telebot.types.InlineKeyboardButton("🎓 အထက်တန်း", callback_data=f"chat_setcat:{target_id}:High"),
+        telebot.types.InlineKeyboardButton("🏫 တစ်ကျောင်းလုံး", callback_data=f"chat_setcat:{target_id}:Schoolwide"),
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton("👩‍🏫 ဆရာ/ဆရာမများ", callback_data=f"chat_setcat:{target_id}:Teachers"),
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton("🗑️ စာရင်းမှ ဖယ်မည်", callback_data=f"chat_remove:{target_id}"),
     )
     if show_back:
         kb.add(
-            telebot.types.InlineKeyboardButton("⬅️ All Chats", callback_data="mod_chats"),
-            telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"),
+            telebot.types.InlineKeyboardButton("⬅️ Group / Channel များ", callback_data="mod_chats"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
         )
     return text, kb
 
 
 def _handle_mod_status(chat_id: int):
-    chats = sheets.get_monitored_chats()
-    global_cfg = sheets.get_chat_mod_settings("GLOBAL")
-    lines = [
-        "🛡️ <b>K-12 School Security Status</b>",
-        "─────────────────────",
-        f"🌐 <b>GLOBAL Default</b>: Links={'AdminOnly' if global_cfg['links_admin_only'] else 'Open'} | "
-        f"Harassment={'ON' if global_cfg['harassment_proof'] else 'OFF'} | "
-        f"NudeProof={'ON' if global_cfg['nude_proof'] else 'OFF'} | "
-        f"MediaLock={'ON' if global_cfg['media_lock'] else 'OFF'}",
-        "",
-    ]
-    if not chats:
-        lines.append("📭 No monitored groups/channels recorded yet. Add the bot as Admin to your school groups & channels and any message will register them automatically.")
-    else:
-        lines.append(f"<b>📡 Protected Chats ({len(chats)})</b>")
-        for c in chats:
-            cid_str = str(c.get("Chat ID", "")).strip()
-            title = html.escape(str(c.get("Title", cid_str)))
-            ctype = html.escape(str(c.get("Type", "")))
-            status = str(c.get("Status", "active"))
-            perm_note = ""
-            try:
-                perms = security.get_bot_chat_permissions(bot, int(cid_str))
-                if perms.get("ok"):
-                    if perms["is_admin"] and perms["can_delete_messages"]:
-                        perm_note = "✅ Admin + Can Delete"
-                    elif perms["is_admin"]:
-                        perm_note = "⚠️ Admin (Missing Delete Permission!)"
-                    else:
-                        perm_note = "❌ Not Admin (Cannot Delete Messages!)"
-            except Exception:
-                pass
-            lines.append(f"• <b>{title}</b> [<code>{cid_str}</code>, {ctype}, {status}]\n  {perm_note}")
-
-    lines.append("\n💡 Use /mod_settings to configure rules per chat or globally.")
-    bot.send_message(chat_id, "\n".join(lines), parse_mode="HTML")
-
-
-def _handle_mod_settings(message: telebot.types.Message):
-    chat_id = message.chat.id
-    parts = (message.text or "").split(maxsplit=1)
-
-    if len(parts) > 1:
-        target_id = parts[1].strip()
-        text, kb = _build_mod_settings_view(target_id, show_back=(message.chat.type == "private"))
-        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if message.chat.type in ("group", "supergroup"):
-        text, kb = _build_mod_settings_view(str(chat_id), show_back=False)
-        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
-        return
-
-    # Private admin DM: show selector for GLOBAL + all monitored chats
     text, kb = _build_mod_chats_view()
     bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
-
-
-def _handle_banword(message: telebot.types.Message):
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        bot.send_message(message.chat.id, "Usage: /banword <word_or_phrase>")
-        return
-    word = parts[1].strip()
-    ok, words = sheets.add_custom_banned_word(word)
-    if ok:
-        bot.send_message(
-            message.chat.id,
-            f"✅ Added banned term: <code>{html.escape(word)}</code>\nTotal custom terms: {len(words)}",
-            parse_mode="HTML",
-        )
-    else:
-        bot.send_message(message.chat.id, "❌ Could not save banned word.")
-
-
-def _handle_unbanword(message: telebot.types.Message):
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        bot.send_message(message.chat.id, "Usage: /unbanword <word_or_phrase>")
-        return
-    word = parts[1].strip()
-    ok, words = sheets.remove_custom_banned_word(word)
-    if ok:
-        bot.send_message(
-            message.chat.id,
-            f"✅ Removed banned term: <code>{html.escape(word)}</code>\nRemaining custom terms: {len(words)}",
-            parse_mode="HTML",
-        )
-    else:
-        bot.send_message(message.chat.id, f"⚠️ Term not found: <code>{html.escape(word)}</code>", parse_mode="HTML")
-
-
-def _handle_banwords_list(chat_id: int):
-    words = sheets.get_custom_banned_words()
-    if not words:
-        bot.send_message(chat_id, "📭 No custom banned words added yet.\n(Built-in EN/MM harassment & NSFW filters are always active.)")
-        return
-    formatted = "\n".join(f"• <code>{html.escape(w)}</code>" for w in words)
-    bot.send_message(chat_id, f"🚫 <b>Custom Banned Words ({len(words)})</b>\n{formatted}", parse_mode="HTML")
-
-
-def _handle_allowword(message: telebot.types.Message):
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        bot.send_message(message.chat.id, "Usage: /allowword <word_or_phrase>")
-        return
-    word = parts[1].strip()
-    ok, words = sheets.add_custom_allowed_word(word)
-    if ok:
-        bot.send_message(
-            message.chat.id,
-            f"✅ Whitelisted term: <code>{html.escape(word)}</code>\nTotal whitelisted terms: {len(words)}",
-            parse_mode="HTML",
-        )
-    else:
-        bot.send_message(message.chat.id, "❌ Could not save whitelist word.")
-
-
-def _handle_unallowword(message: telebot.types.Message):
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        bot.send_message(message.chat.id, "Usage: /unallowword <word_or_phrase>")
-        return
-    word = parts[1].strip()
-    ok, words = sheets.remove_custom_allowed_word(word)
-    if ok:
-        bot.send_message(
-            message.chat.id,
-            f"✅ Removed whitelist term: <code>{html.escape(word)}</code>\nRemaining whitelisted terms: {len(words)}",
-            parse_mode="HTML",
-        )
-    else:
-        bot.send_message(message.chat.id, f"⚠️ Whitelist term not found: <code>{html.escape(word)}</code>", parse_mode="HTML")
-
-
-def _handle_allowwords_list(chat_id: int):
-    words = sheets.get_custom_allowed_words()
-    if not words:
-        bot.send_message(chat_id, "📭 No whitelisted words added yet.")
-        return
-    formatted = "\n".join(f"• <code>{html.escape(w)}</code>" for w in words)
-    bot.send_message(chat_id, f"✅ <b>Whitelisted Words ({len(words)})</b>\n{formatted}", parse_mode="HTML")
 
 
 def _handle_mod_logs(chat_id: int):
@@ -662,10 +487,10 @@ def _handle_unmute(message: telebot.types.Message):
         if len(parts) >= 3 and parts[2].lstrip("-").isdigit():
             target_chat = int(parts[2])
 
-    if target_uid is None or message.chat.type == "private" and len(parts) < 3:
+    if target_uid is None or (message.chat.type == "private" and len(parts) < 3):
         bot.send_message(
             message.chat.id,
-            "Usage in group: reply to user with /unmute or /unmute <user_id>\nUsage in DM: /unmute <user_id> <chat_id>",
+            "Group ထဲတွင် User ၏ စာကို Reply ပြန်၍ /unmute (သို့) /unmute <user_id> ဟု ပို့ပါ။",
         )
         return
 
@@ -684,31 +509,87 @@ def _handle_unmute(message: telebot.types.Message):
         )
         bot.restrict_chat_member(target_chat, target_uid, permissions=perms)
         state.reset_strikes(target_chat, target_uid)
-        bot.send_message(message.chat.id, f"✅ Unmuted user <code>{target_uid}</code> in <code>{target_chat}</code>.", parse_mode="HTML")
+        bot.send_message(message.chat.id, f"✅ User <code>{target_uid}</code> ကို Mute ဖြုတ်ပေးပြီးပါပြီ။", parse_mode="HTML")
     except Exception as e:
-        bot.send_message(message.chat.id, f"❌ Failed to unmute: <code>{html.escape(str(e))}</code>", parse_mode="HTML")
+        bot.send_message(message.chat.id, f"❌ Mute ဖြုတ်မရပါ: <code>{html.escape(str(e))}</code>", parse_mode="HTML")
 
 
-def _handle_test_mod(message: telebot.types.Message):
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        bot.send_message(message.chat.id, "Usage: /test_mod <sample text in EN or MM>")
+def _execute_admin_broadcast(message: telebot.types.Message):
+    """Broadcast any text or media message to the selected target group/category/users."""
+    user_id = message.from_user.id
+    chat_id = message.chat.id
+    data_dict = state.get_data(user_id)
+    target = data_dict.get("bc_target", "USERS")
+    target_label = _BC_TARGET_LABELS.get(target, target)
+
+    target_ids = broadcast.get_target_ids(target)
+    state.reset(user_id)
+
+    if not target_ids:
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
+        bot.send_message(
+            chat_id,
+            f"⚠️ <b>{html.escape(target_label)}</b> ထဲတွင် ပေးပို့ရန် Chat/User မရှိသေးပါ။",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
         return
-    sample = parts[1].strip()
-    has_link, link_detail = moderation.detect_links_in_text(sample)
-    custom_words = sheets.get_custom_banned_words()
-    allowed_words = sheets.get_custom_allowed_words()
-    has_viol, cat, reason = moderation.detect_violating_text(
-        sample, custom_words=custom_words, allowed_words=allowed_words, use_cloud_ai=False
+
+    sent, failed = broadcast.broadcast_copy_to_targets(bot, chat_id, message.message_id, target_ids)
+    kb = telebot.types.InlineKeyboardMarkup()
+    kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
+    bot.send_message(
+        chat_id,
+        f"✅ <b>Broadcast ပေးပို့ပြီးပါပြီ</b>\n"
+        f"🎯 အုပ်စု - {html.escape(target_label)}\n"
+        f"📤 အောင်မြင် - {sent} ခု"
+        + (f"\n⚠️ မအောင်မြင် - {failed} ခု" if failed else ""),
+        parse_mode="HTML",
+        reply_markup=kb,
     )
 
-    bot.send_message(
-        message.chat.id,
-        f"🧪 <b>Moderation Test Result</b>\n"
-        f"🔗 Link detected: <b>{'YES' if has_link else 'NO'}</b> {html.escape(link_detail)}\n"
-        f"🛡️ Violation detected: <b>{'YES' if has_viol else 'NO'}</b> {html.escape(f'[{cat}] {reason}' if has_viol else '')}",
-        parse_mode="HTML",
-    )
+
+def _execute_admin_register_chat(message: telebot.types.Message):
+    """Register an existing group/channel via forwarded post, @username, or chat_id."""
+    user_id = message.from_user.id
+    chat_id = message.chat.id
+    text = (getattr(message, "text", None) or "").strip()
+
+    state.reset(user_id)
+    fwd_chat = getattr(message, "forward_from_chat", None)
+    if not fwd_chat and getattr(message, "forward_origin", None):
+        fwd_chat = getattr(message.forward_origin, "chat", None)
+
+    chat_ref: int | str = fwd_chat.id if fwd_chat else text
+    if isinstance(chat_ref, str) and chat_ref.lstrip("-").isdigit():
+        chat_ref = int(chat_ref)
+
+    if not chat_ref:
+        err_text, err_kb = _build_add_chat_view()
+        bot.send_message(chat_id, f"❌ Chat ID သို့မဟုတ် Forward Post ပေးပို့ပါ။\n\n{err_text}", parse_mode="HTML", reply_markup=err_kb)
+        return
+
+    try:
+        chat_obj = bot.get_chat(chat_ref)
+        title = getattr(chat_obj, "title", None) or str(chat_obj.id)
+        ctype = getattr(chat_obj, "type", "group")
+        sheets.register_monitored_chat(chat_obj.id, title, ctype, "active")
+        s_text, s_kb = _build_chat_category_view(str(chat_obj.id), show_back=True)
+        bot.send_message(
+            chat_id,
+            f"✅ စာရင်းသွင်းပြီးပါပြီ: <b>{html.escape(title)}</b>\n\n{s_text}",
+            parse_mode="HTML",
+            reply_markup=s_kb,
+        )
+    except Exception as e:
+        err_text, err_kb = _build_add_chat_view()
+        bot.send_message(
+            chat_id,
+            f"❌ Chat မတွေ့ပါ (Bot ကို ထို Group/Channel ထဲ ဦးစွာ ထည့်သွင်းပါ):\n<code>{html.escape(str(e)[:180])}</code>\n\n{err_text}",
+            parse_mode="HTML",
+            reply_markup=err_kb,
+        )
 
 
 # ─── Group, Supergroup & Channel Guard Handlers ───────────────────────────────
@@ -731,24 +612,28 @@ def handle_my_chat_member(event: telebot.types.ChatMemberUpdated):
     can_res = perms.get("can_restrict_members", False)
     perm_warn = ""
     if not can_del:
-        perm_warn = "\n⚠️ <b>Action Needed:</b> Give the bot <b>Delete Messages</b> admin permission so it can remove links/harassment/NSFW!"
+        perm_warn = "\n⚠️ <b>သတိပြုရန်:</b> Link/စာ ဖျက်နိုင်ရန် Bot ကို <b>Delete Messages</b> Admin ခွင့်ပြုချက် ပေးပါ။"
     notice = (
-        f"🛡️ <b>K-12 Guard Activated!</b>\n"
-        f"💬 Chat: <b>{html.escape(title)}</b> (<code>{chat.id}</code>, {ctype})\n"
-        f"📌 Status: <code>{new_status}</code> | "
-        f"Delete: <b>{'✅' if can_del else '❌'}</b> | "
-        f"Restrict: <b>{'✅' if can_res else '❌'}</b>"
+        f"🛡️ <b>K-12 လုံခြုံရေး ချိတ်ဆက်ပြီးပါပြီ</b>\n"
+        f"💬 အမည်: <b>{html.escape(title)}</b> (<code>{chat.id}</code>, {ctype})\n"
+        f"📌 အခြေအနေ: <code>{new_status}</code> | "
+        f"ဖျက်ခွင့်: <b>{'✅' if can_del else '❌'}</b> | "
+        f"ကန့်သတ်ခွင့်: <b>{'✅' if can_res else '❌'}</b>"
         f"{perm_warn}\n\n"
-        f"👇 <b>Choose protection profile for this chat:</b>"
+        f"👇 <b>Broadcast အတွက် အမျိုးအစား (Category) ရွေးချယ်ပါ -</b>"
     )
-    kb = telebot.types.InlineKeyboardMarkup(row_width=3)
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
     kb.add(
-        telebot.types.InlineKeyboardButton("🛡️ Standard", callback_data=f"mod_preset:{chat.id}:standard"),
-        telebot.types.InlineKeyboardButton("📚 Homework", callback_data=f"mod_preset:{chat.id}:homework"),
-        telebot.types.InlineKeyboardButton("🔒 Lockdown", callback_data=f"mod_preset:{chat.id}:lockdown"),
+        telebot.types.InlineKeyboardButton("🧒 မူလတန်း", callback_data=f"chat_setcat:{chat.id}:Primary"),
+        telebot.types.InlineKeyboardButton("📘 အလယ်တန်း", callback_data=f"chat_setcat:{chat.id}:Middle"),
     )
-    kb.row_width = 1
-    kb.add(telebot.types.InlineKeyboardButton("⚙️ Full Settings", callback_data=f"mod_select:{chat.id}"))
+    kb.add(
+        telebot.types.InlineKeyboardButton("🎓 အထက်တန်း", callback_data=f"chat_setcat:{chat.id}:High"),
+        telebot.types.InlineKeyboardButton("🏫 တစ်ကျောင်းလုံး", callback_data=f"chat_setcat:{chat.id}:Schoolwide"),
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton("👩‍🏫 ဆရာ/ဆရာမများ", callback_data=f"chat_setcat:{chat.id}:Teachers"),
+    )
 
     recipients = set(config.ADMIN_IDS)
     adder_uid = getattr(getattr(event, "from_user", None), "id", None)
@@ -791,8 +676,8 @@ def handle_group_message(message: telebot.types.Message):
     """
     Guard ALL groups/supergroups the bot is in:
       1. Run link + bilingual harassment + nude-proof media checks first.
-      2. If clean and it's an admin command, execute admin management action.
-      3. Otherwise remain silent (never spam donation prompts into group chats).
+      2. If clean and it's an admin command (/admin, /mod_status, /mod_logs, /unmute), run it.
+      3. Otherwise remain silent.
     """
     eval_res = moderation.evaluate_message(bot, message)
     if eval_res["violating"]:
@@ -804,12 +689,7 @@ def handle_group_message(message: telebot.types.Message):
         return
 
     cmd = text.split()[0].split("@")[0].lower()
-    if cmd not in (
-        "/admin", "/mod_status", "/mod_settings",
-        "/banword", "/unbanword", "/banwords",
-        "/allowword", "/unallowword", "/allowwords",
-        "/mod_logs", "/unmute", "/test_mod",
-    ):
+    if cmd not in ("/admin", "/mod_status", "/mod_logs", "/unmute"):
         return
 
     if not eval_res.get("sender_is_admin"):
@@ -819,26 +699,10 @@ def handle_group_message(message: telebot.types.Message):
         bot.send_message(message.chat.id, MSG.ADMIN_MENU, parse_mode="HTML")
     elif cmd == "/mod_status":
         _handle_mod_status(message.chat.id)
-    elif cmd == "/mod_settings":
-        _handle_mod_settings(message)
-    elif cmd == "/banword":
-        _handle_banword(message)
-    elif cmd == "/unbanword":
-        _handle_unbanword(message)
-    elif cmd == "/banwords":
-        _handle_banwords_list(message.chat.id)
-    elif cmd == "/allowword":
-        _handle_allowword(message)
-    elif cmd == "/unallowword":
-        _handle_unallowword(message)
-    elif cmd == "/allowwords":
-        _handle_allowwords_list(message.chat.id)
     elif cmd == "/mod_logs":
         _handle_mod_logs(message.chat.id)
     elif cmd == "/unmute":
         _handle_unmute(message)
-    elif cmd == "/test_mod":
-        _handle_test_mod(message)
 
 
 # ─── Private Chat Commands ────────────────────────────────────────────────────
@@ -911,8 +775,8 @@ def cmd_broadcast(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
-    state.set_step(message.from_user.id, "admin_broadcast")
-    bot.send_message(message.chat.id, MSG.BROADCAST_PROMPT)
+    text, kb = _build_broadcast_target_view()
+    bot.send_message(message.chat.id, text, parse_mode="HTML", reply_markup=kb)
 
 
 @bot.message_handler(chat_types=["private"], commands=["mod_status"])
@@ -921,62 +785,6 @@ def cmd_mod_status(message: telebot.types.Message):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
     _handle_mod_status(message.chat.id)
-
-
-@bot.message_handler(chat_types=["private"], commands=["mod_settings"])
-def cmd_mod_settings(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_mod_settings(message)
-
-
-@bot.message_handler(chat_types=["private"], commands=["banword"])
-def cmd_banword(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_banword(message)
-
-
-@bot.message_handler(chat_types=["private"], commands=["unbanword"])
-def cmd_unbanword(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_unbanword(message)
-
-
-@bot.message_handler(chat_types=["private"], commands=["banwords"])
-def cmd_banwords(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_banwords_list(message.chat.id)
-
-
-@bot.message_handler(chat_types=["private"], commands=["allowword"])
-def cmd_allowword(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_allowword(message)
-
-
-@bot.message_handler(chat_types=["private"], commands=["unallowword"])
-def cmd_unallowword(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_unallowword(message)
-
-
-@bot.message_handler(chat_types=["private"], commands=["allowwords"])
-def cmd_allowwords(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_allowwords_list(message.chat.id)
 
 
 @bot.message_handler(chat_types=["private"], commands=["mod_logs"])
@@ -995,14 +803,6 @@ def cmd_unmute(message: telebot.types.Message):
     _handle_unmute(message)
 
 
-@bot.message_handler(chat_types=["private"], commands=["test_mod"])
-def cmd_test_mod(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
-        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
-        return
-    _handle_test_mod(message)
-
-
 # ─── Inline keyboard callbacks ────────────────────────────────────────────────
 
 @bot.callback_query_handler(func=lambda c: True)
@@ -1014,16 +814,8 @@ def handle_callback(call: telebot.types.CallbackQuery):
 
     _safe_answer_callback(call.id)
 
-    # ── Admin Panel Home & Button Navigation ──────────────────────────────────
-    if data == "adm_home":
-        if not security.is_admin(user_id):
-            return
-        state.reset(user_id)
-        text, kb = _build_admin_home_view()
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if data == "adm_cancel_input":
+    # ── Admin Panel Home & Burmese Navigation ─────────────────────────────────
+    if data in ("adm_home", "adm_cancel_input"):
         if not security.is_admin(user_id):
             return
         state.reset(user_id)
@@ -1035,7 +827,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         if not security.is_admin(user_id):
             return
         kb = telebot.types.InlineKeyboardMarkup()
-        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"))
+        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
         bot.edit_message_text(_build_stats_text(), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
@@ -1043,7 +835,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         if not security.is_admin(user_id):
             return
         kb = telebot.types.InlineKeyboardMarkup()
-        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"))
+        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
         bot.edit_message_text(_build_accounts_text(), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
@@ -1051,28 +843,30 @@ def handle_callback(call: telebot.types.CallbackQuery):
         if not security.is_admin(user_id):
             return
         kb = telebot.types.InlineKeyboardMarkup()
-        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"))
+        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
         bot.edit_message_text(_build_mod_logs_text(), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
     if data == "adm_broadcast":
         if not security.is_admin(user_id):
             return
-        state.set_step(user_id, "admin_broadcast")
-        kb = telebot.types.InlineKeyboardMarkup()
-        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
-        bot.send_message(chat_id, MSG.BROADCAST_PROMPT, reply_markup=kb)
+        text, kb = _build_broadcast_target_view()
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
-    if data == "adm_test_mod":
+    if data.startswith("bc_target:"):
         if not security.is_admin(user_id):
             return
-        state.set_step(user_id, "admin_test_mod")
+        target = data.split(":", 1)[1]
+        state.update_data(user_id, bc_target=target)
+        state.set_step(user_id, "admin_broadcast")
+        label = _BC_TARGET_LABELS.get(target, target)
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
         bot.send_message(
             chat_id,
-            "🧪 စစ်ဆေးစမ်းသပ်လိုသော စာသား (English / Burmese) ကို ရိုက်ထည့်ပေးပို့ပါ 👇",
+            f"🎯 ပေးပို့မည့် အုပ်စု - <b>{html.escape(label)}</b>\n\n{MSG.BROADCAST_PROMPT}",
+            parse_mode="HTML",
             reply_markup=kb,
         )
         return
@@ -1092,7 +886,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
         bot.send_message(
             chat_id,
-            "🔗 Bot ထည့်သွင်းပြီးသား Channel/Group ကို ချက်ချင်း စာရင်းသွင်းရန်:\n\n"
+            "🔗 Bot ထည့်သွင်းပြီးသား Group/Channel ကို စာရင်းသွင်းရန်:\n\n"
             "• ထို Channel/Group မှ Post တစ်ခုကို <b>Forward</b> လုပ်ပို့ပါ (သို့)\n"
             "• <code>@channelusername</code> (သို့) <code>-100...</code> Chat ID ရိုက်ထည့်ပါ 👇",
             parse_mode="HTML",
@@ -1100,72 +894,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         )
         return
 
-    if data == "adm_keywords":
-        if not security.is_admin(user_id):
-            return
-        text, kb = _build_keywords_view()
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if data == "kw_add_ban":
-        if not security.is_admin(user_id):
-            return
-        state.set_step(user_id, "admin_add_banword")
-        kb = telebot.types.InlineKeyboardMarkup()
-        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
-        bot.send_message(
-            chat_id,
-            "🚫 ပိတ်ပင်လိုသော စကားလုံး သို့မဟုတ် စကားစု (English / Burmese) ကို ရိုက်ထည့်ပါ 👇",
-            reply_markup=kb,
-        )
-        return
-
-    if data == "kw_add_allow":
-        if not security.is_admin(user_id):
-            return
-        state.set_step(user_id, "admin_add_allowword")
-        kb = telebot.types.InlineKeyboardMarkup()
-        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
-        bot.send_message(
-            chat_id,
-            "✅ ခြွင်းချက် (Whitelist) ထည့်လိုသော စကားလုံးကို ရိုက်ထည့်ပါ 👇",
-            reply_markup=kb,
-        )
-        return
-
-    if data == "kw_rm_ban_menu":
-        if not security.is_admin(user_id):
-            return
-        text, kb = _build_word_remove_view("ban")
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if data == "kw_rm_allow_menu":
-        if not security.is_admin(user_id):
-            return
-        text, kb = _build_word_remove_view("allow")
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if data.startswith("kw_rm_ban:") or data.startswith("kw_rm_allow:"):
-        if not security.is_admin(user_id):
-            return
-        prefix, idx_str = data.split(":", 1)
-        kind = "ban" if prefix == "kw_rm_ban" else "allow"
-        if idx_str.isdigit():
-            idx = int(idx_str)
-            words = sheets.get_custom_banned_words() if kind == "ban" else sheets.get_custom_allowed_words()
-            if 0 <= idx < len(words):
-                target_w = words[idx]
-                if kind == "ban":
-                    sheets.remove_custom_banned_word(target_w)
-                else:
-                    sheets.remove_custom_allowed_word(target_w)
-        text, kb = _build_keywords_view()
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    # ── Moderation settings dashboard callbacks ───────────────────────────────
+    # ── Registered Groups/Channels Category Management ────────────────────────
     if data == "mod_chats":
         if not security.is_admin(user_id):
             return
@@ -1173,78 +902,30 @@ def handle_callback(call: telebot.types.CallbackQuery):
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
-    if data.startswith("mod_select:"):
-        target_id = data.split(":", 1)[1]
+    if data.startswith("chat_view:"):
         if not security.is_admin(user_id):
             return
-        text, kb = _build_mod_settings_view(target_id, show_back=(call.message.chat.type == "private"))
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if data.startswith("mod_preset:"):
-        _, target_id, preset = data.split(":", 2)
-        if not (security.is_admin(user_id) or (target_id.lstrip("-").isdigit() and security.is_chat_admin(bot, int(target_id), user_id=user_id))):
-            return
-        if preset == "homework":
-            sheets.update_chat_mod_settings(
-                target_id,
-                links_admin_only=True,
-                harassment_proof=True,
-                nude_proof=True,
-                homework_mode=True,
-                media_lock=False,
-            )
-        elif preset == "lockdown":
-            sheets.update_chat_mod_settings(
-                target_id,
-                links_admin_only=True,
-                harassment_proof=True,
-                nude_proof=True,
-                homework_mode=False,
-                media_lock=True,
-            )
-        else:  # standard
-            sheets.update_chat_mod_settings(
-                target_id,
-                links_admin_only=True,
-                harassment_proof=True,
-                nude_proof=True,
-                homework_mode=False,
-                media_lock=False,
-            )
-        text, kb = _build_mod_settings_view(target_id, show_back=(call.message.chat.type == "private"))
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if data.startswith("mod_toggle:"):
-        _, target_id, field = data.split(":", 2)
-        if not (security.is_admin(user_id) or (target_id.lstrip("-").isdigit() and security.is_chat_admin(bot, int(target_id), user_id=user_id))):
-            return
-        if field not in ("links_admin_only", "harassment_proof", "nude_proof", "homework_mode", "media_lock", "warn_in_chat"):
-            return
-        curr = sheets.get_chat_mod_settings(target_id)
-        new_val = not bool(curr.get(field))
-        extra = {}
-        # Enabling homework_mode automatically unlocks media_lock; enabling media_lock turns off homework_mode
-        if field == "homework_mode" and new_val:
-            extra["media_lock"] = False
-        elif field == "media_lock" and new_val:
-            extra["homework_mode"] = False
-        sheets.update_chat_mod_settings(target_id, **{field: new_val, **extra})
-        text, kb = _build_mod_settings_view(target_id, show_back=(call.message.chat.type == "private"))
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
-        return
-
-    if data.startswith("mod_strikes:"):
         target_id = data.split(":", 1)[1]
-        if not (security.is_admin(user_id) or (target_id.lstrip("-").isdigit() and security.is_chat_admin(bot, int(target_id), user_id=user_id))):
+        text, kb = _build_chat_category_view(target_id, show_back=True)
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("chat_setcat:"):
+        if not security.is_admin(user_id):
             return
-        curr = sheets.get_chat_mod_settings(target_id)
-        cycle = [0, 1, 3, 5]
-        cur_val = int(curr.get("auto_mute_strikes", 3))
-        nxt = cycle[(cycle.index(cur_val) + 1) % len(cycle)] if cur_val in cycle else 3
-        sheets.update_chat_mod_settings(target_id, auto_mute_strikes=nxt)
-        text, kb = _build_mod_settings_view(target_id, show_back=(call.message.chat.type == "private"))
+        _, target_id, category = data.split(":", 2)
+        if category in sheets.CHAT_CATEGORIES:
+            sheets.set_chat_category(target_id, category)
+        text, kb = _build_chat_category_view(target_id, show_back=(call.message.chat.type == "private"))
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("chat_remove:"):
+        if not security.is_admin(user_id):
+            return
+        target_id = data.split(":", 1)[1]
+        sheets.remove_monitored_chat(target_id)
+        text, kb = _build_mod_chats_view()
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
@@ -1396,86 +1077,13 @@ def handle_text(message: telebot.types.Message):
 
     step = state.get_step(user_id)
 
-    # ── Admin broadcast input ─────────────────────────────────────────────────
+    # ── Admin broadcast input (text) ──────────────────────────────────────────
     if step == "admin_broadcast" and security.is_admin(user_id):
-        sent, failed = broadcast.broadcast_message(bot, text)
-        state.reset(user_id)
-        bot.send_message(
-            chat_id,
-            MSG.BROADCAST_SENT.format(count=sent) +
-            (f"\n⚠️ {failed} ဦးထံ ပေးပို့မရပါ" if failed else ""),
-            reply_markup=_make_main_reply_keyboard(user_id),
-        )
-        return
-
-    # ── Admin button-driven add blocked / whitelist / test inputs ─────────────
-    if step == "admin_add_banword" and security.is_admin(user_id):
-        ok, _words = sheets.add_custom_banned_word(text)
-        state.reset(user_id)
-        status_line = f"✅ Added blocked word: <code>{html.escape(text)}</code>\n\n" if ok else "❌ Failed to save.\n\n"
-        kw_text, kw_kb = _build_keywords_view()
-        bot.send_message(chat_id, status_line + kw_text, parse_mode="HTML", reply_markup=kw_kb)
-        return
-
-    if step == "admin_add_allowword" and security.is_admin(user_id):
-        ok, _words = sheets.add_custom_allowed_word(text)
-        state.reset(user_id)
-        status_line = f"✅ Added whitelist word: <code>{html.escape(text)}</code>\n\n" if ok else "❌ Failed to save.\n\n"
-        kw_text, kw_kb = _build_keywords_view()
-        bot.send_message(chat_id, status_line + kw_text, parse_mode="HTML", reply_markup=kw_kb)
-        return
-
-    if step == "admin_test_mod" and security.is_admin(user_id):
-        state.reset(user_id)
-        has_link, link_detail = moderation.detect_links_in_text(text)
-        has_viol, cat, reason = moderation.detect_violating_text(
-            text,
-            custom_words=sheets.get_custom_banned_words(),
-            allowed_words=sheets.get_custom_allowed_words(),
-            use_cloud_ai=False,
-        )
-        kb = telebot.types.InlineKeyboardMarkup()
-        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin Home", callback_data="adm_home"))
-        bot.send_message(
-            chat_id,
-            f"🧪 <b>Moderation Test Result</b>\n"
-            f"🔗 Link detected: <b>{'YES' if has_link else 'NO'}</b> {html.escape(link_detail)}\n"
-            f"🛡️ Violation detected: <b>{'YES' if has_viol else 'NO'}</b> {html.escape(f'[{cat}] {reason}' if has_viol else '')}",
-            parse_mode="HTML",
-            reply_markup=kb,
-        )
+        _execute_admin_broadcast(message)
         return
 
     if step == "admin_register_chat" and security.is_admin(user_id):
-        state.reset(user_id)
-        fwd_chat = getattr(message, "forward_from_chat", None)
-        if not fwd_chat and getattr(message, "forward_origin", None):
-            fwd_chat = getattr(message.forward_origin, "chat", None)
-
-        chat_ref: int | str = fwd_chat.id if fwd_chat else text.strip()
-        if isinstance(chat_ref, str) and chat_ref.lstrip("-").isdigit():
-            chat_ref = int(chat_ref)
-
-        try:
-            chat_obj = bot.get_chat(chat_ref)
-            title = getattr(chat_obj, "title", None) or str(chat_obj.id)
-            ctype = getattr(chat_obj, "type", "group")
-            sheets.register_monitored_chat(chat_obj.id, title, ctype, "active")
-            s_text, s_kb = _build_mod_settings_view(str(chat_obj.id), show_back=True)
-            bot.send_message(
-                chat_id,
-                f"✅ Registered: <b>{html.escape(title)}</b>\n\n{s_text}",
-                parse_mode="HTML",
-                reply_markup=s_kb,
-            )
-        except Exception as e:
-            err_text, err_kb = _build_add_chat_view()
-            bot.send_message(
-                chat_id,
-                f"❌ Chat မတွေ့ပါ (Bot ကို ထို Group/Channel ထဲ ဦးစွာ ထည့်သွင်းပါ):\n<code>{html.escape(str(e)[:180])}</code>\n\n{err_text}",
-                parse_mode="HTML",
-                reply_markup=err_kb,
-            )
+        _execute_admin_register_chat(message)
         return
 
     # ── Custom certificate name input ─────────────────────────────────────────
@@ -1531,7 +1139,7 @@ def handle_text(message: telebot.types.Message):
         bot.send_message(chat_id, "⚠️ ကျေးဇူးပြု၍ မှန်ကန်သော အချက်အလက် ပေးပို့ပါ သို့မဟုတ် ❌ ပယ်ဖျက်မည် ခလုတ်နှိပ်ပါ")
 
 
-# ─── Private Photo handler (donation screenshot) ──────────────────────────────
+# ─── Private Photo & Media handlers (donation screenshot + admin media broadcast)
 
 @bot.message_handler(chat_types=["private"], content_types=["photo"])
 def handle_photo(message: telebot.types.Message):
@@ -1539,8 +1147,16 @@ def handle_photo(message: telebot.types.Message):
     chat_id = message.chat.id
     step    = state.get_step(user_id)
 
+    if step == "admin_broadcast" and security.is_admin(user_id):
+        _execute_admin_broadcast(message)
+        return
+
+    if step == "admin_register_chat" and security.is_admin(user_id):
+        _execute_admin_register_chat(message)
+        return
+
     if step != "waiting_screenshot":
-        bot.send_message(chat_id, "⚠️ ယခု Screenshot မလိုအပ်သေးပါ။ /start နှိပ်ပြီး ပြန်စပါ")
+        bot.send_message(chat_id, "⚠️ ယခု Screenshot မလိုအပ်သေးပါ။ 💰 လှူဒါန်းမည် ခလုတ်နှိပ်ပြီး ပြန်စပါ")
         return
 
     wait = state.check_rate_limit(user_id, config.RATE_LIMIT_SECONDS)
@@ -1673,6 +1289,31 @@ def handle_photo(message: telebot.types.Message):
         _safe_delete(chat_id, processing_msg.message_id)
         bot.send_message(chat_id, "❌ အမှားတစ်ခု ဖြစ်ပွားသည်။ ထပ်မံကြိုးစားပါ။")
         state.set_step(user_id, "waiting_screenshot")
+
+
+@bot.message_handler(
+    chat_types=["private"],
+    content_types=["video", "document", "audio", "voice", "animation", "video_note", "sticker"],
+)
+def handle_private_media(message: telebot.types.Message):
+    """Handle non-photo media in DM (used for admin media broadcast & forwarded chat registration)."""
+    user_id = message.from_user.id
+    chat_id = message.chat.id
+    step = state.get_step(user_id)
+
+    if step == "admin_broadcast" and security.is_admin(user_id):
+        _execute_admin_broadcast(message)
+        return
+
+    if step == "admin_register_chat" and security.is_admin(user_id):
+        _execute_admin_register_chat(message)
+        return
+
+    bot.send_message(
+        chat_id,
+        "📌 အောက်ပါ ခလုတ်များမှတဆင့် ရွေးချယ်အသုံးပြုနိုင်ပါသည် 👇",
+        reply_markup=_make_main_reply_keyboard(user_id),
+    )
 
 
 # ─── Vercel HTTP Handler ───────────────────────────────────────────────────────

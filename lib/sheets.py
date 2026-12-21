@@ -72,6 +72,10 @@ _MOD_SETTINGS_HEADERS = [
     "Homework Mode",
 ]
 
+_CHATS_HEADERS = ["Chat ID", "Title", "Type", "Status", "Updated At", "Category"]
+
+CHAT_CATEGORIES = ("Primary", "Middle", "High", "Schoolwide", "Teachers")
+
 DEFAULT_MOD_SETTINGS = {
     "links_admin_only": True,
     "harassment_proof": True,
@@ -79,7 +83,7 @@ DEFAULT_MOD_SETTINGS = {
     "media_lock": False,
     "auto_mute_strikes": config.MOD_AUTO_MUTE_STRIKES,
     "warn_in_chat": True,
-    "homework_mode": False,
+    "homework_mode": True,
 }
 
 
@@ -150,7 +154,15 @@ def setup_sheets():
     _ensure_tab(_ACCOUNTS_SHEET, _ACCOUNTS_HEADERS)
     _ensure_tab(_SETTINGS_SHEET, ["Key", "Value"])
     _ensure_tab(_USERS_SHEET, ["User ID", "Username", "First Seen"])
-    _ensure_tab(_CHATS_SHEET, ["Chat ID", "Title", "Type", "Status", "Updated At"])
+    ws_chats = _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
+    try:
+        c_hdr = ws_chats.row_values(1)
+        if len(c_hdr) == 5:
+            if getattr(ws_chats, "col_count", 6) < 6:
+                ws_chats.add_cols(6 - ws_chats.col_count)
+            ws_chats.update_cell(1, 6, "Category")
+    except Exception as e:
+        print(f"[sheets] Monitored Chats header check skipped: {e}")
     ws_mod = _ensure_tab(_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS)
     try:
         m_hdr = ws_mod.row_values(1)
@@ -592,38 +604,124 @@ def get_latest_donation_by_user(user_id: int) -> dict | None:
 
 # ─── K-12 Moderation Persistence ──────────────────────────────────────────────
 
-def register_monitored_chat(chat_id: int, title: str, chat_type: str, status: str = "active"):
+def _ensure_chats_category_header(ws: gspread.Worksheet):
+    try:
+        if getattr(ws, "col_count", 6) < 6:
+            ws.add_cols(6 - ws.col_count)
+        if len(ws.row_values(1)) == 5:
+            ws.update_cell(1, 6, "Category")
+    except Exception:
+        pass
+
+
+def register_monitored_chat(
+    chat_id: int,
+    title: str,
+    chat_type: str,
+    status: str = "active",
+    category: str | None = None,
+):
     """Register or update a group/channel in the Monitored Chats sheet (cached)."""
     cid = str(chat_id)
     clean_title = (title or f"Chat {cid}").strip()
     cached = _known_chats_cache.get(cid)
-    if cached == (clean_title, chat_type, status):
+    if cached and cached[:3] == (clean_title, chat_type, status) and (category is None or cached[3] == category):
         return
-    _known_chats_cache[cid] = (clean_title, chat_type, status)
     try:
-        ws = _ensure_tab(_CHATS_SHEET, ["Chat ID", "Title", "Type", "Status", "Updated At"])
+        ws = _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
+        _ensure_chats_category_header(ws)
         rows = ws.get_all_values()
         now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
         for idx, row in enumerate(rows[1:], start=2):
             if row and row[0].strip() == cid:
-                ws.update(f"A{idx}:E{idx}", [[cid, clean_title, chat_type, status, now_str]])
+                existing_cat = row[5].strip() if len(row) > 5 else ""
+                final_cat = category if category is not None else existing_cat
+                ws.update(f"A{idx}:F{idx}", [[cid, clean_title, chat_type, status, now_str, final_cat]])
+                _known_chats_cache[cid] = (clean_title, chat_type, status, final_cat)
                 return
-        ws.append_row([cid, clean_title, chat_type, status, now_str], value_input_option="USER_ENTERED")
+        final_cat = category or ""
+        ws.append_row([cid, clean_title, chat_type, status, now_str, final_cat], value_input_option="USER_ENTERED")
+        _known_chats_cache[cid] = (clean_title, chat_type, status, final_cat)
     except Exception as e:
         print(f"[sheets] register_monitored_chat failed: {e}")
 
 
-def get_monitored_chats() -> list[dict]:
-    """Return all known monitored groups/channels."""
+def set_chat_category(chat_id: int | str, category: str) -> bool:
+    """Assign a broadcast/school category (Primary, Middle, High, Schoolwide, Teachers) to a chat."""
+    cid = str(chat_id)
+    cat = category.strip()
     try:
-        ws = _ensure_tab(_CHATS_SHEET, ["Chat ID", "Title", "Type", "Status", "Updated At"])
-        return ws.get_all_records()
+        ws = _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
+        _ensure_chats_category_header(ws)
+        rows = ws.get_all_values()
+        now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
+        for idx, row in enumerate(rows[1:], start=2):
+            if row and row[0].strip() == cid:
+                title = row[1] if len(row) > 1 else cid
+                ctype = row[2] if len(row) > 2 else "group"
+                status = row[3] if len(row) > 3 else "active"
+                ws.update(f"A{idx}:F{idx}", [[cid, title, ctype, status, now_str, cat]])
+                _known_chats_cache[cid] = (title, ctype, status, cat)
+                return True
+        ws.append_row([cid, f"Chat {cid}", "group", "active", now_str, cat], value_input_option="USER_ENTERED")
+        _known_chats_cache[cid] = (f"Chat {cid}", "group", "active", cat)
+        return True
+    except Exception as e:
+        print(f"[sheets] set_chat_category failed: {e}")
+        return False
+
+
+def remove_monitored_chat(chat_id: int | str) -> bool:
+    """Mark a chat as removed/inactive in Monitored Chats."""
+    cid = str(chat_id)
+    _known_chats_cache.pop(cid, None)
+    try:
+        ws = _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
+        rows = ws.get_all_values()
+        now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
+        for idx, row in enumerate(rows[1:], start=2):
+            if row and row[0].strip() == cid:
+                ws.update_cell(idx, 4, "removed")
+                ws.update_cell(idx, 5, now_str)
+                return True
+        return False
+    except Exception as e:
+        print(f"[sheets] remove_monitored_chat failed: {e}")
+        return False
+
+
+def get_monitored_chats(active_only: bool = True) -> list[dict]:
+    """Return monitored groups/channels."""
+    try:
+        ws = _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
+        records = ws.get_all_records()
+        if active_only:
+            records = [r for r in records if str(r.get("Status", "active")).strip().lower() == "active"]
+        return records
     except Exception as e:
         print(f"[sheets] get_monitored_chats failed: {e}")
         return [
-            {"Chat ID": cid, "Title": t, "Type": ct, "Status": st, "Updated At": ""}
-            for cid, (t, ct, st) in _known_chats_cache.items()
+            {"Chat ID": cid, "Title": item[0], "Type": item[1], "Status": item[2], "Updated At": "", "Category": item[3] if len(item) > 3 else ""}
+            for cid, item in _known_chats_cache.items()
+            if (not active_only or item[2] == "active")
         ]
+
+
+def get_chat_ids_by_category(category: str) -> list[int]:
+    """Return active monitored chat IDs matching category ('ALL_CHATS' returns all active chats)."""
+    chats = get_monitored_chats(active_only=True)
+    result = []
+    for c in chats:
+        cid_str = str(c.get("Chat ID", "")).strip()
+        if not cid_str.lstrip("-").isdigit():
+            continue
+        if category == "ALL_CHATS":
+            result.append(int(cid_str))
+        else:
+            c_cat = str(c.get("Category", "")).strip()
+            if c_cat.lower() == category.strip().lower():
+                result.append(int(cid_str))
+    return result
 
 
 def _parse_bool(val, default: bool) -> bool:

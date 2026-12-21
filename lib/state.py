@@ -10,10 +10,7 @@ State machine steps:
   waiting_screenshot  → asked to send payment screenshot
   waiting_cert_name   → user tapped custom certificate name button
   processing          → screenshot received, OCR/Drive/Sheets running
-  admin_broadcast     → admin tapped Broadcast, waiting for message text
-  admin_add_banword   → admin tapped Add Blocked Word, waiting for text
-  admin_add_allowword → admin tapped Add Whitelist Word, waiting for text
-  admin_test_mod      → admin tapped Test Filter, waiting for sample text
+  admin_broadcast     → admin selected target, waiting for text or media to broadcast
   admin_register_chat → admin tapped Register Existing Chat, waiting for @username/ID/forward
 """
 import time
