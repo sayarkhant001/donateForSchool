@@ -99,13 +99,29 @@ class FakeWorksheet:
             row.append("")
         row[col_idx - 1] = str(val)
 
-    def update(self, range_name: str, values: list[list]):
-        # Supports e.g. "A2:E2"
-        start_cell = range_name.split(":")[0]
-        row_num = int("".join(c for c in start_cell if c.isdigit()))
-        while len(self.rows) < row_num:
-            self.rows.append([])
-        self.rows[row_num - 1] = [str(v) for v in values[0]]
+    def clear(self):
+        self.rows.clear()
+
+    def update(self, *args, **kwargs):
+        # Support both gspread v5 positional (range_name, values) and gspread v6 (values, range_name) + kwargs
+        if "values" in kwargs or "range_name" in kwargs:
+            values = kwargs.get("values") if "values" in kwargs else (args[0] if args else [])
+            range_name = kwargs.get("range_name") if "range_name" in kwargs else (args[1] if len(args) > 1 else "A1")
+        elif len(args) >= 2 and isinstance(args[0], str):
+            range_name, values = args[0], args[1]
+        elif len(args) >= 2:
+            values, range_name = args[0], args[1]
+        else:
+            values = args[0] if args else []
+            range_name = "A1"
+
+        start_cell = str(range_name).split(":")[0]
+        row_num = int("".join(c for c in start_cell if c.isdigit()) or "1")
+        for offset, row_vals in enumerate(values or []):
+            target_idx = row_num - 1 + offset
+            while len(self.rows) <= target_idx:
+                self.rows.append([])
+            self.rows[target_idx] = [str(v) for v in row_vals]
 
 
 class FakeSpreadsheet:
@@ -400,23 +416,80 @@ class TestSheetsIntegration(unittest.TestCase):
         )
         self.assertTrue(ok)
         ws = self.fake_ss.worksheet("Donations")
-        self.assertEqual(len(ws.rows[0]), 14)
+        self.assertEqual(len(ws.rows[0]), 18)
         self.assertEqual(ws.rows[0][13], "Amount Match")
+        self.assertEqual(ws.rows[0][14], "Status")
         self.assertEqual(ws.rows[2][9], "TX999888777")
         self.assertEqual(ws.rows[2][12], "2002")
+        self.assertEqual(ws.rows[2][14], "Pending")
 
         # Duplicate check: same tx + same student -> True; same tx + different student -> False
         self.assertTrue(sheets.is_duplicate_transaction("TX111222333", "G9A001"))
         self.assertFalse(sheets.is_duplicate_transaction("TX111222333", "G9A999"))
         self.assertTrue(sheets.is_duplicate_transaction("TX999888777", "G9A002"))
 
-        # Certificate lookup works on BOTH 13-col legacy row (1001) and 14-col row (2002)
-        d1 = sheets.get_latest_donation_by_user(1001)
+        # Certificate confirmed lookup allows legacy row (1001), blocks unconfirmed Pending row (2002)
+        d1 = sheets.get_latest_confirmed_donation_by_user(1001)
         self.assertIsNotNone(d1)
         self.assertEqual(d1["Student ID"], "G9A001")
-        d2 = sheets.get_latest_donation_by_user(2002)
-        self.assertIsNotNone(d2)
-        self.assertEqual(d2["Student ID"], "G9A002")
+        self.assertIsNone(sheets.get_latest_confirmed_donation_by_user(2002))
+        d2_any = sheets.get_latest_donation_by_user(2002)
+        self.assertIsNotNone(d2_any)
+        self.assertEqual(d2_any["Status"], "Pending")
+
+    def test_admins_tab_and_monthly_sheet_automation_totals(self):
+        from datetime import datetime
+        sheets.setup_sheets()
+
+        # Admins sheet seeded with env ADMIN_IDS & allows adding dynamic sheet admins
+        admins = sheets.get_admins()
+        admin_ids_in_sheet = {int(a["Admin User ID"]) for a in admins}
+        self.assertEqual(admin_ids_in_sheet, {999001, 999002})
+
+        sheets.register_or_update_admin(888123, full_name="Sayar Thu", username="sayarthu", role="Finance Admin")
+        self.assertTrue(security.is_admin(888123))
+
+        # Add KBZ (Pending -> Confirmed), Wave (Confirmed), NUG (Confirmed via edit), Wave (Rejected) in 2026-12
+        dec_ts = "2026-12-15 10:00:00 AM MMT"
+        sheets.append_donation("G9A010", "Grade 9", "KBZ", "50000", "50000", dec_ts, "091", "0998", "TXD1", "https://d/1", "stu1", 3001, submitted_at=dec_ts)
+        sheets.append_donation("G9A011", "Grade 9", "Wave", "30000", "30000", dec_ts, "092", "0994", "TXD2", "https://d/2", "stu2", 3002, submitted_at=dec_ts)
+        sheets.append_donation("G9A012", "Grade 9", "NUG", "20000", "25000", dec_ts, "093", "nug1", "TXD3", "https://d/3", "stu3", 3003, submitted_at=dec_ts)
+        sheets.append_donation("G9A013", "Grade 9", "Wave", "99000", "99000", dec_ts, "094", "0994", "TXD4", "https://d/4", "stu4", 3004, submitted_at=dec_ts)
+
+        pending = sheets.get_pending_donations()
+        self.assertEqual(len(pending), 4)
+
+        sheets.confirm_donation(pending[0]["row_num"], "Sayar Khant")
+        sheets.confirm_donation(pending[1]["row_num"], "Sayar Khant")
+        sheets.confirm_donation(pending[2]["row_num"], "Sayar Khant", confirmed_amount="25000")
+        sheets.reject_donation(pending[3]["row_num"], "Sayar Khant")
+
+        # Rejected TX allows student retry
+        self.assertFalse(sheets.is_duplicate_transaction("TXD4", "G9A013"))
+
+        # Check monthly sheet "2026 December" structure, formulas & computed totals
+        ws_dec = self.fake_ss.worksheet("2026 December")
+        formulas_col_b = [r[1] for r in ws_dec.rows[2:8]]
+        self.assertTrue(any('=SUMIFS(P11:P, O11:O, "Confirmed")' in f for f in formulas_col_b))
+        self.assertTrue(any('"KBZ*"' in f for f in formulas_col_b))
+        self.assertTrue(any('"Wave*"' in f for f in formulas_col_b))
+        self.assertTrue(any('"NUG*"' in f for f in formulas_col_b))
+        self.assertEqual(ws_dec.rows[9][:4], ["Submitted At", "Student ID", "Class", "Payment Method"])
+        self.assertEqual(len(ws_dec.rows), 14)  # rows 1-10 header/summary + 4 Dec donations
+
+        m_stats = sheets.get_monthly_stats(2026, 12)
+        self.assertEqual(m_stats["total_count"], 3)
+        self.assertEqual(m_stats["total_entered_ks"], 105000)  # 50k + 30k + 25k (excludes Rejected 99k!)
+        self.assertEqual(m_stats["by_method"]["KBZ"], 50000)
+        self.assertEqual(m_stats["by_method"]["Wave"], 30000)
+        self.assertEqual(m_stats["by_method"]["NUG"], 25000)
+
+        # Simulate month rollover to January 2027 -> automatic tab creation!
+        jan_2027 = datetime(2027, 1, 1, 0, 5, tzinfo=sheets._MMT_TZ)
+        with patch("lib.sheets._mmt_now", return_value=jan_2027):
+            synced = sheets.sync_all_monthly_sheets()
+        self.assertIn("2027 January", self.fake_ss.tabs)
+        self.assertTrue(any(item["tab_title"] == "2027 January" and item["created"] for item in synced))
 
     def test_stats_separate_kbz_wave_nug(self):
         sheets.append_donation(
@@ -803,16 +876,43 @@ class TestEndToEndBotFlows(unittest.TestCase):
         }), patch("api.index.upload_screenshot", return_value="https://drive.google.com/file/d/test/view"):
             app.handle_photo(photo_msg)
 
-        # Verify thank-you used KBZPay label (fixing old bug where KBZ showed NUGPay!) and sent certificate keyboard
-        last_call = app.bot.send_message.call_args
-        self.assertIn("KBZPay", last_call[0][1])
-        self.assertIsNotNone(last_call[1].get("reply_markup"))
+        # Verify polite pending receipt used KBZPay label and did NOT grant certificate before Admin approval!
+        student_msgs = [c[0][1] for c in app.bot.send_message.call_args_list if c[0][0] == uid]
+        self.assertTrue(any("KBZPay" in m and ("စစ်ဆေးအတည်ပြု" in m or "စိစစ်" in m) for m in student_msgs), student_msgs)
+        app.bot.send_document.assert_not_called()
 
-        # 7. Request certificate via /certificate
+        # Admins received real-time pending alert card
+        admin_msgs = [c for c in app.bot.send_message.call_args_list if c[0][0] in (999001, 999002)]
+        self.assertGreaterEqual(len(admin_msgs), 1)
+
+        # 7. Before Admin confirmation, /certificate and cert_menu wait politely & send NO PDF
         app.cmd_certificate(_make_message(text="/certificate Ma Hnin Wai", chat_type="private", chat_id=uid, user_id=uid))
+        self.assertIn("စစ်ဆေးအတည်ပြုနေဆဲ", app.bot.send_message.call_args[0][1])
+        app.bot.send_document.assert_not_called()
+
+        # 8. Admin opens Pending Donations tab, inspects pending row, and confirms!
+        admin_uid = 999001
+        pending_cb = MagicMock(id="cb_pend", from_user=_make_user(admin_uid, "Sayar", "Khant", "admin"), message=MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=888), data="adm_pending:0")
+        app.handle_callback(pending_cb)
+        pend_text = app.bot.edit_message_text.call_args[0][0]
+        pend_kb = app.bot.edit_message_text.call_args[1]["reply_markup"]
+        self.assertIn("G9A001", pend_text)
+        ok_cb_data = next(btn.callback_data for row in pend_kb.keyboard for btn in row if btn.callback_data.startswith("pend_ok:"))
+
+        approve_cb = MagicMock(id="cb_ok", from_user=pending_cb.from_user, message=pending_cb.message, data=ok_cb_data)
+        app.handle_callback(approve_cb)
+
+        # Student automatically received polite approval + PDF certificate!
         app.bot.send_document.assert_called_once()
+        self.assertEqual(app.bot.send_document.call_args[0][0], uid)
         sent_doc = app.bot.send_document.call_args[0][1]
         self.assertTrue(sent_doc.read().startswith(b"%PDF"))
+
+        # 9. After Admin confirmation, student can also re-issue /certificate with custom name
+        app.bot.send_document.reset_mock()
+        app.cmd_certificate(_make_message(text="/certificate Ma Hnin Wai", chat_type="private", chat_id=uid, user_id=uid))
+        app.bot.send_document.assert_called_once()
+        self.assertTrue(app.bot.send_document.call_args[0][1].read().startswith(b"%PDF"))
 
     def test_webhook_dispatch_and_non_admin_guard(self):
         # Non-admin cannot access /mod_status
@@ -1105,6 +1205,76 @@ class TestEndToEndBotFlows(unittest.TestCase):
         cbs = [btn.callback_data for row in onboard_kb.keyboard for btn in row]
         for cat in ("Primary", "Middle", "High", "Schoolwide", "Teachers"):
             self.assertIn(f"chat_setcat:-100999777:{cat}", cbs)
+
+    def test_admin_edit_amount_reject_and_cron_endpoint(self):
+        import api.cron as cron_mod
+
+        admin_uid = 999001
+        stu_edit = 6001
+        stu_rej = 6002
+
+        sheets.append_donation("G9B001", "Grade 9", "Wave", "20000", "35000", "2026-12-20 01:00:00 PM MMT", "091", "0994", "TXE1", "https://d/e1", "stuedit", stu_edit)
+        sheets.append_donation("G9B002", "Grade 9", "KBZ", "40000", "40000", "2026-12-20 02:00:00 PM MMT", "092", "0998", "TXR1", "https://d/r1", "sturej", stu_rej)
+        pending = sheets.get_pending_donations()
+        self.assertEqual(len(pending), 2)
+
+        def _cb(data_str):
+            c = MagicMock()
+            c.id = f"cb_{data_str}"
+            c.from_user = _make_user(admin_uid, "Sayar", "Khant", "admin")
+            c.message = MagicMock(chat=MagicMock(id=admin_uid, type="private"), message_id=701)
+            c.data = data_str
+            return c
+
+        # 1. Admin edits amount -> confirms modified 35000 -> cert uses 35000!
+        app.handle_callback(_cb(f"pend_edit:{pending[0]['row_num']}"))
+        self.assertEqual(state.get_step(admin_uid), "admin_edit_amount")
+        with patch("api.index.cert.generate_certificate_pdf", wraps=cert.generate_certificate_pdf) as mock_gen:
+            app.handle_text(_make_message(text="35,000", chat_type="private", chat_id=admin_uid, user_id=admin_uid))
+            mock_gen.assert_called_once()
+            self.assertEqual(mock_gen.call_args[1]["amount"], "35000")
+        self.assertEqual(state.get_step(admin_uid), "idle")
+        app.bot.send_document.assert_called_once()
+
+        # 2. Admin rejects second pending -> student notified politely & blocked from cert!
+        app.bot.send_document.reset_mock()
+        app.handle_callback(_cb(f"pend_rej:{pending[1]['row_num']}"))
+        rej_msgs = [c[0][1] for c in app.bot.send_message.call_args_list if c[0][0] == stu_rej]
+        self.assertTrue(any("အတည်မပြုနိုင်သေးပါ" in m for m in rej_msgs), rej_msgs)
+        app.cmd_certificate(_make_message(text="/certificate", chat_type="private", chat_id=stu_rej, user_id=stu_rej))
+        app.bot.send_document.assert_not_called()
+
+        # 3. Admin monthly sync button works
+        app.handle_callback(_cb("adm_sync_month"))
+        self.assertIn("Monthly Total", app.bot.edit_message_text.call_args[0][0])
+
+        # 4. Cron endpoint /api/cron initializes monthly sheet and returns 200 JSON
+        class FakeCronHandler(cron_mod.handler):
+            def __init__(self, headers):
+                self.headers = headers
+                self.wfile = io.BytesIO()
+                self.status_code = None
+
+            def send_response(self, code, message=None):
+                self.status_code = code
+
+            def send_header(self, keyword, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+        with patch.dict(os.environ, {"CRON_SECRET": "cron-secret-123"}):
+            unauth = FakeCronHandler({})
+            unauth.do_GET()
+            self.assertEqual(unauth.status_code, 401)
+
+            auth = FakeCronHandler({"Authorization": "Bearer cron-secret-123"})
+            auth.do_GET()
+            self.assertEqual(auth.status_code, 200)
+            payload = json.loads(auth.wfile.getvalue().decode("utf-8"))
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["current_month_tab"], sheets.month_tab_name())
 
 
 if __name__ == "__main__":

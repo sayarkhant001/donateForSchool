@@ -119,16 +119,21 @@ def _make_certificate_keyboard() -> telebot.types.InlineKeyboardMarkup:
 
 
 def _send_welcome(bot_inst: telebot.TeleBot, chat_id: int, user_id: int, username: str):
-    """Clear any cached bottom reply keyboard and show welcome message with inline buttons."""
+    """Clear any cached bottom reply keyboard and show polite welcome message with inline buttons."""
     sheets.register_user(user_id, username)
     welcome = sheets.get_setting("welcome_message", MSG.DEFAULT_WELCOME)
     bot_inst.send_message(
         chat_id,
-        "👋 မင်္ဂလာပါ!",
+        "မင်္ဂလာပါ 🙏✨",
         reply_markup=telebot.types.ReplyKeyboardRemove(),
     )
     bot_inst.send_message(chat_id, welcome, reply_markup=_make_start_keyboard(user_id))
     state.set_step(user_id, "idle")
+
+
+def _format_amount_safe(raw) -> str:
+    digits = re.sub(r"[^0-9]", "", str(raw or ""))
+    return f"{int(digits):,}" if digits else "0"
 
 
 def _format_stats_message(s: dict, label: str) -> str:
@@ -136,16 +141,21 @@ def _format_stats_message(s: dict, label: str) -> str:
     lines = [
         f"📊 <b>{label}</b>",
         "─────────────────────",
-        f"📋 လှူဒါန်း အရေအတွက် - {s['total_count']} ကြိမ်",
-        f"💰 စုစုပေါင်း - {s['total_entered_ks']:,} Ks",
+        f"✅ အတည်ပြုပြီး အကြိမ်ရေ - {s['total_count']} ကြိမ်",
+        f"💰 အတည်ပြုပြီး စုစုပေါင်း - {s['total_entered_ks']:,} Ks",
         "",
-        f"<b>🏦 KBZPay</b>  - {by_method.get('KBZ', 0):,} Ks",
+        f"<b>💙 KBZPay</b>  - {by_method.get('KBZ', 0):,} Ks",
         f"<b>💜 WavePay</b> - {by_method.get('Wave', 0):,} Ks",
         f"<b>🟡 NUGPay</b>  - {by_method.get('NUG', 0):,} Ks",
     ]
     for extra_m, extra_amt in sorted(by_method.items()):
         if extra_m not in ("KBZ", "Wave", "NUG") and extra_amt:
             lines.append(f"<b>💳 {html.escape(str(extra_m))}</b> - {extra_amt:,} Ks")
+
+    if s.get("pending_count"):
+        lines.append(
+            f"\n⏳ စိစစ်ရန် ကျန်ရှိ (Pending) - {s['pending_count']} ခု ({s.get('pending_ks', 0):,} Ks)"
+        )
 
     if s.get("by_class"):
         lines.append("\n<b>📚 တန်းအလိုက်</b>")
@@ -187,23 +197,46 @@ def _accounts_match(expected: str, extracted: dict) -> bool:
     return False
 
 
+def _check_user_certificate_eligibility(user_id: int) -> tuple[dict | None, str | None]:
+    """
+    Only Admin-confirmed donations are eligible for a certificate.
+    Returns (confirmed_donation, None) if eligible, else (None, polite_reason_message).
+    """
+    confirmed = sheets.get_latest_confirmed_donation_by_user(user_id)
+    if confirmed:
+        return confirmed, None
+
+    latest = sheets.get_latest_donation_by_user(user_id, confirmed_only=False)
+    if latest:
+        st = str(latest.get("Status", "")).strip().lower()
+        if st == "pending":
+            return None, MSG.CERT_PENDING_APPROVAL.format(
+                tx_id=latest.get("Transaction ID", "-") or "-",
+                amount=_format_amount_safe(latest.get("Entered Amount (Ks)", "0")),
+            )
+        if st == "rejected":
+            return None, MSG.CERT_REJECTED
+    return None, MSG.NO_CERTIFICATE
+
+
 def _send_certificate_for_user(
     chat_id: int,
     user: telebot.types.User,
     custom_name: str | None = None,
 ):
-    """Look up the user's latest donation and send their personalized PDF certificate."""
-    donation = sheets.get_latest_donation_by_user(user.id)
+    """Issue a personalized PDF certificate ONLY after Admin confirmation."""
+    donation, err_msg = _check_user_certificate_eligibility(user.id)
     if not donation:
-        bot.send_message(chat_id, MSG.NO_CERTIFICATE)
+        bot.send_message(chat_id, err_msg or MSG.NO_CERTIFICATE)
         return
 
     wait_msg = bot.send_message(chat_id, MSG.CERTIFICATE_GENERATING)
     try:
         student_id = str(donation.get("Student ID", "")).strip()
-        # Always prioritize student-entered amount over OCR SS amount (e.g. dual-student slips)
+        # Use Confirmed Amount first, then student-entered amount, then OCR SS amount
         amount = str(
-            donation.get("Entered Amount (Ks)")
+            donation.get("Confirmed Amount (Ks)")
+            or donation.get("Entered Amount (Ks)")
             or donation.get("SS Amount (Ks)")
             or "0"
         ).strip()
@@ -234,7 +267,7 @@ def _send_certificate_for_user(
         bot.send_message(chat_id, MSG.CERTIFICATE_FAILED)
 
 
-# ─── Admin & Category Helpers (Burmese UI) ───────────────────────────────────
+# ─── Admin, Pending Verification & Category Helpers (Burmese UI) ──────────────
 
 _BC_TARGET_LABELS = {
     "ALL_CHATS": "📢 Group/Channel အားလုံး",
@@ -247,18 +280,43 @@ _BC_TARGET_LABELS = {
     "EVERYONE": "🌟 အားလုံး (Chats + Bot DM Users)",
 }
 
+_synced_admin_profiles: set[int] = set()
+
+
+def _sync_admin_profile_once(user: telebot.types.User | None):
+    """Best-effort sync of admin display name & @username into Admins Google Sheet."""
+    if not user or user.id in _synced_admin_profiles:
+        return
+    try:
+        full_name = _display_name(user)
+        uname = getattr(user, "username", "") or ""
+        if sheets.register_or_update_admin(user.id, full_name=full_name, username=uname):
+            _synced_admin_profiles.add(user.id)
+    except Exception:
+        pass
+
 
 def _category_label(cat: str) -> str:
     return MSG.CATEGORY_LABELS.get(cat, "⚪ အမျိုးအစား မသတ်မှတ်ရသေး")
 
 
 def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    pending_cnt = len(sheets.get_pending_donations())
+    month_label = sheets.month_tab_name()
     text = (
         "👨‍💼 <b>Admin ထိန်းချုပ်ခန်းမ</b>\n"
         "─────────────────────\n"
-        "အသုံးပြုလိုသော လုပ်ဆောင်ချက်ကို ခလုတ်နှိပ်၍ ရွေးချယ်ပါ 👇"
+        f"⏳ စိစစ်အတည်ပြုရန် အလှူ - <b>{pending_cnt}</b> ခု\n"
+        f"📆 လက်ရှိလ Google Sheet - <code>{html.escape(month_label)}</code>\n\n"
+        "အသုံးပြုလိုသော လုပ်ဆောင်ချက်ကို ခလုတ်နှိပ်၍ ရွေးချယ်ပေးပါ 👇"
     )
     kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        telebot.types.InlineKeyboardButton(
+            f"⏳ စိစစ်ရန် အလှူများ ({pending_cnt})",
+            callback_data="adm_pending:0",
+        )
+    )
     kb.add(
         telebot.types.InlineKeyboardButton("📊 စာရင်းအင်း", callback_data="adm_stats"),
         telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
@@ -271,18 +329,253 @@ def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
         telebot.types.InlineKeyboardButton("📂 Group / Channel များ", callback_data="mod_chats"),
         telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
     )
+    kb.add(
+        telebot.types.InlineKeyboardButton(f"📆 {month_label} Sync", callback_data="adm_sync_month"),
+    )
     return text, kb
+
+
+def _build_pending_donation_card(
+    rec: dict,
+    index: int = 0,
+    total: int = 1,
+    for_tab: bool = True,
+) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    row_num = int(rec.get("row_num", 0))
+    sid = str(rec.get("Student ID", "-"))
+    cls = str(rec.get("Class", "-"))
+    method = str(rec.get("Payment Method", "-"))
+    ent_amt_raw = str(rec.get("Entered Amount (Ks)", "0"))
+    ss_amt_raw = str(rec.get("SS Amount (Ks)", "") or "-")
+    tx_id = str(rec.get("Transaction ID", "") or "-")
+    from_acc = str(rec.get("From Account", "") or "-")
+    to_acc = str(rec.get("To Account", "") or "-")
+    tx_dt = str(rec.get("Transaction Date & Time", "") or "-")
+    sub_at = str(rec.get("Submitted At", "") or "-")
+    sub_by = str(rec.get("Submitted By", "") or "-")
+    uid_str = str(rec.get("Telegram User ID", "") or "-")
+    ss_link = str(rec.get("Screenshot Link", "") or "").strip()
+    match_note = str(rec.get("Amount Match", "") or "")
+
+    ent_fmt = _format_amount_safe(ent_amt_raw)
+    ss_fmt = _format_amount_safe(ss_amt_raw) if re.search(r"\d", ss_amt_raw) else "-"
+
+    header = (
+        f"⏳ <b>စိစစ်အတည်ပြုရန် အလှူ ({index + 1} / {total})</b>"
+        if for_tab
+        else "🔔 <b>လှူဒါန်းမှု အသစ် ရောက်ရှိပါသည် (စိစစ်ရန် / Pending)</b>"
+    )
+    ss_line = (
+        f'<a href="{html.escape(ss_link)}">🖼️ Screenshot ကြည့်ရန်</a>'
+        if ss_link.startswith("http")
+        else html.escape(ss_link or "-")
+    )
+
+    text = (
+        f"{header}\n"
+        f"─────────────────────\n"
+        f"📄 Sheet Row      : <code>#{row_num}</code>\n"
+        f"🎓 Student ID     : <b>{html.escape(sid)}</b> ({html.escape(cls)})\n"
+        f"💳 နည်းလမ်း       : <b>{html.escape(_method_label(method))}</b>\n"
+        f"💰 ကျောင်းသားထည့်ငွေ : <b>{ent_fmt} Ks</b>\n"
+        f"🔎 OCR ဖတ်ရငွေ    : <b>{ss_fmt} Ks</b>\n"
+        f"🔢 TX ID          : <code>{html.escape(tx_id)}</code>\n"
+        f"🏦 From → To      : {html.escape(from_acc)} → {html.escape(to_acc)}\n"
+        f"📅 SS အချိန်      : {html.escape(tx_dt)}\n"
+        f"🕐 တင်ချိန်        : {html.escape(sub_at)}\n"
+        f"👤 တင်သူ         : {html.escape(sub_by)} (ID: <code>{html.escape(uid_str)}</code>)\n"
+        f"📎 ပုံ             : {ss_line}\n"
+        + (f"📌 <i>{html.escape(match_note)}</i>\n" if match_note else "")
+        + "─────────────────────\n"
+        "အတည်ပြုပြီးသည်နှင့် ကျောင်းသားထံ PDF ဂုဏ်ပြုလက်မှတ် အလိုအလျောက် ပေးပို့ပါမည်။"
+    )
+
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        telebot.types.InlineKeyboardButton(
+            f"✅ အတည်ပြုမည် ({ent_fmt} Ks)",
+            callback_data=f"pend_ok:{row_num}",
+        )
+    )
+    kb.add(
+        telebot.types.InlineKeyboardButton("✏️ ပမာဏပြင် + အတည်ပြု", callback_data=f"pend_edit:{row_num}"),
+        telebot.types.InlineKeyboardButton("❌ ငြင်းပယ်မည်", callback_data=f"pend_rej:{row_num}"),
+    )
+    if for_tab:
+        if total > 1:
+            nav = []
+            if index > 0:
+                nav.append(telebot.types.InlineKeyboardButton("⬅️ ရှေ့", callback_data=f"adm_pending:{index - 1}"))
+            nav.append(telebot.types.InlineKeyboardButton(f"{index + 1}/{total}", callback_data="noop"))
+            if index < total - 1:
+                nav.append(telebot.types.InlineKeyboardButton("နောက် ➡️", callback_data=f"adm_pending:{index + 1}"))
+            kb.row(*nav)
+        kb.add(
+            telebot.types.InlineKeyboardButton("🔄 ပြန်စစ်မည်", callback_data=f"adm_pending:{index}"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+    else:
+        kb.add(
+            telebot.types.InlineKeyboardButton(f"📋 စိစစ်ရန် စာရင်း ({total})", callback_data="adm_pending:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home_open"),
+        )
+    return text, kb
+
+
+def _build_pending_list_view(page: int = 0) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    pending = sheets.get_pending_donations()
+    if not pending:
+        kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+        kb.add(
+            telebot.types.InlineKeyboardButton("🔄 ပြန်စစ်မည်", callback_data="adm_pending:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        return (
+            "🎉 <b>စိစစ်ရန် ကျန်ရှိသော အလှူ မရှိတော့ပါ</b>\n\n"
+            "လက်ရှိ တင်သွင်းထားသမျှ အားလုံးကို စစ်ဆေးပြီးဖြစ်ပါသည်။",
+            kb,
+        )
+    idx = max(0, min(page, len(pending) - 1))
+    return _build_pending_donation_card(pending[idx], index=idx, total=len(pending), for_tab=True)
+
+
+def _confirm_and_issue_certificate(
+    admin_user: telebot.types.User,
+    row_num: int,
+    custom_amount: str | None = None,
+) -> tuple[bool, str]:
+    """
+    Confirm a pending donation in Google Sheets (Donations + Monthly tab),
+    notify the student politely, and automatically issue their PDF certificate.
+    """
+    existing = sheets.get_donation_by_row(row_num)
+    if not existing:
+        return False, "❌ မှတ်တမ်း မတွေ့ရှိပါ။"
+    cur_status = str(existing.get("Status", "")).strip().lower()
+    if cur_status == "confirmed":
+        return False, "ℹ️ ဤလှူဒါန်းမှုကို ယခင်ကတည်းက အတည်ပြုပြီးဖြစ်ပါသည်။"
+    if cur_status == "rejected":
+        return False, "⚠️ ဤလှူဒါန်းမှုကို ငြင်းပယ်ပြီးသား ဖြစ်ပါသည်။"
+
+    admin_label = _display_name(admin_user)
+    confirmed = sheets.confirm_donation(row_num, admin_label, confirmed_amount=custom_amount)
+    if not confirmed:
+        return False, "❌ Google Sheets တွင် အတည်ပြု မှတ်တမ်းတင်မရပါ။ ထပ်မံကြိုးစားပေးပါ။"
+
+    student_id = str(confirmed.get("Student ID", "")).strip()
+    class_name = str(confirmed.get("Class", "")).strip()
+    method = str(confirmed.get("Payment Method", "")).strip()
+    conf_amt = str(confirmed.get("Confirmed Amount (Ks)", "0")).strip()
+    tx_id = str(confirmed.get("Transaction ID", "") or "-").strip()
+    uid_str = str(confirmed.get("Telegram User ID", "")).strip()
+    sub_by = str(confirmed.get("Submitted By", "")).strip()
+
+    cert_status_line = "⚠️ ကျောင်းသား Telegram ID မရှိသဖြင့် DM မပို့နိုင်ပါ (Sheet တွင် Confirm ပြီး)။"
+    if uid_str.isdigit():
+        student_uid = int(uid_str)
+        student_name = sub_by or student_id or "Valued Donor"
+        try:
+            chat_info = bot.get_chat(student_uid)
+            first = getattr(chat_info, "first_name", "") or ""
+            last = getattr(chat_info, "last_name", "") or ""
+            full = f"{first} {last}".strip()
+            if full:
+                student_name = full
+        except Exception:
+            pass
+
+        try:
+            bot.send_message(
+                student_uid,
+                MSG.CERT_APPROVED_STUDENT.format(
+                    student_id=student_id,
+                    class_name=class_name,
+                    method=_method_label(method),
+                    amount=_format_amount_safe(conf_amt),
+                    transaction_id=tx_id,
+                ),
+            )
+            pdf_bytes = cert.generate_certificate_pdf(
+                name=student_name,
+                amount=conf_amt,
+                date_str="",
+                fallback_name=student_id or "Valued Donor",
+            )
+            if pdf_bytes:
+                doc_buf = io.BytesIO(pdf_bytes)
+                safe_id = re.sub(r"[^A-Za-z0-9_-]", "", student_id) or str(student_uid)
+                doc_buf.name = f"Certificate_{safe_id}.pdf"
+                custom_kb = telebot.types.InlineKeyboardMarkup()
+                custom_kb.add(telebot.types.InlineKeyboardButton(MSG.CERT_CUSTOM_NAME_BUTTON, callback_data="get_cert_custom"))
+                bot.send_document(student_uid, doc_buf, caption=MSG.CERTIFICATE_CAPTION, reply_markup=custom_kb)
+                cert_status_line = "✅ ကျောင်းသားထံ PDF ဂုဏ်ပြုလက်မှတ် ပေးပို့ပြီးပါပြီ။"
+            else:
+                cert_status_line = "⚠️ အတည်ပြုစာ ပို့ပြီးသော်လည်း PDF ထုတ်လုပ်မှု မအောင်မြင်ပါ။"
+        except Exception as e:
+            print(f"[confirm] notify/send cert to {student_uid} failed: {e}")
+            cert_status_line = f"⚠️ အတည်ပြုပြီးသော်လည်း ကျောင်းသား DM ထံ မပို့နိုင်ပါ: {html.escape(str(e)[:80])}"
+
+    month_tab = sheets.month_tab_name()
+    return True, (
+        f"✅ <b>အတည်ပြုပြီးပါပြီ!</b>\n"
+        f"─────────────────────\n"
+        f"🎓 Student ID     : <b>{html.escape(student_id)}</b>\n"
+        f"💰 အတည်ပြုပမာဏ   : <b>{_format_amount_safe(conf_amt)} Ks</b>\n"
+        f"🔢 TX ID          : <code>{html.escape(tx_id)}</code>\n"
+        f"👨‍💼 အတည်ပြုသူ     : {html.escape(admin_label)}\n"
+        f"📆 Monthly Sheet  : <code>{html.escape(month_tab)}</code> တွင် စာရင်းသွင်းပြီး\n"
+        f"🎓 {cert_status_line}"
+    )
+
+
+def _reject_pending_donation(admin_user: telebot.types.User, row_num: int) -> tuple[bool, str]:
+    existing = sheets.get_donation_by_row(row_num)
+    if not existing:
+        return False, "❌ မှတ်တမ်း မတွေ့ရှိပါ။"
+    cur_status = str(existing.get("Status", "")).strip().lower()
+    if cur_status != "pending":
+        return False, f"ℹ️ ဤလှူဒါန်းမှုသည် {existing.get('Status', '')} အခြေအနေ ဖြစ်နေပြီးသား ဖြစ်ပါသည်။"
+
+    admin_label = _display_name(admin_user)
+    rejected = sheets.reject_donation(row_num, admin_label)
+    if not rejected:
+        return False, "❌ ငြင်းပယ်မှု မှတ်တမ်းတင်မရပါ။"
+
+    uid_str = str(rejected.get("Telegram User ID", "")).strip()
+    if uid_str.isdigit():
+        try:
+            bot.send_message(
+                int(uid_str),
+                MSG.DONATION_REJECTED_STUDENT.format(
+                    transaction_id=rejected.get("Transaction ID", "-") or "-",
+                    amount=_format_amount_safe(rejected.get("Entered Amount (Ks)", "0")),
+                ),
+            )
+        except Exception:
+            pass
+
+    return True, (
+        f"❌ <b>ငြင်းပယ်ပြီး (Rejected)</b>\n"
+        f"🎓 Student ID: <b>{html.escape(str(rejected.get('Student ID', '')))}</b> | "
+        f"TX: <code>{html.escape(str(rejected.get('Transaction ID', '') or '-'))}</code>"
+    )
 
 
 def _build_stats_text() -> str:
     daily = sheets.get_daily_stats()
     monthly = sheets.get_monthly_stats()
-    if daily["total_count"] == 0 and monthly["total_count"] == 0:
+    if (
+        daily["total_count"] == 0
+        and monthly["total_count"] == 0
+        and daily.get("pending_count", 0) == 0
+        and monthly.get("pending_count", 0) == 0
+    ):
         return MSG.NO_STATS
+    month_title = sheets.month_tab_name()
     return (
         _format_stats_message(daily, f"ယနေ့ ({daily['date']})")
         + "\n\n"
-        + _format_stats_message(monthly, f"ဤလ ({monthly['month']})")
+        + _format_stats_message(monthly, f"ဤလ - {month_title}")
     )
 
 
@@ -744,6 +1037,7 @@ def cmd_admin(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
+    _sync_admin_profile_once(message.from_user)
     text, kb = _build_admin_home_view()
     bot.send_message(message.chat.id, text, parse_mode="HTML", reply_markup=kb)
 
@@ -808,10 +1102,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
 
     _safe_answer_callback(call.id)
 
-    # ── Admin Panel Home & Burmese Navigation ─────────────────────────────────
+    # ── Admin Panel Home, Pending Tab & Burmese Navigation ───────────────────
+    if data == "noop":
+        return
+
     if data == "adm_home_open":
         if not security.is_admin(user_id):
             return
+        _sync_admin_profile_once(call.from_user)
         state.reset(user_id)
         text, kb = _build_admin_home_view()
         bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
@@ -820,9 +1118,107 @@ def handle_callback(call: telebot.types.CallbackQuery):
     if data in ("adm_home", "adm_cancel_input"):
         if not security.is_admin(user_id):
             return
+        _sync_admin_profile_once(call.from_user)
         state.reset(user_id)
         text, kb = _build_admin_home_view()
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("adm_pending:"):
+        if not security.is_admin(user_id):
+            return
+        raw_page = data.split(":", 1)[1]
+        page = int(raw_page) if raw_page.isdigit() else 0
+        text, kb = _build_pending_list_view(page)
+        bot.edit_message_text(
+            text, chat_id, msg_id,
+            parse_mode="HTML",
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+        return
+
+    if data == "adm_sync_month":
+        if not security.is_admin(user_id):
+            return
+        synced = sheets.sync_all_monthly_sheets()
+        lines = ["📆 <b>လစဉ် Google Sheets စာရင်းချုပ် Sync ပြီးပါပြီ</b>", "─────────────────────"]
+        for s in synced:
+            if "error" in s:
+                lines.append(f"⚠️ <b>{html.escape(s.get('tab_title', ''))}</b>: {html.escape(s['error'])}")
+            else:
+                lines.append(
+                    f"✅ <b>{html.escape(s.get('tab_title', ''))}</b> "
+                    f"({'New' if s.get('created') else 'Updated'})\n"
+                    f"   • 💰 Monthly Total: <b>{s.get('monthly_total_ks', 0):,} Ks</b> ({s.get('confirmed_count', 0)} ခု)\n"
+                    f"   • 💙 KBZ: {s.get('kbz_total_ks', 0):,} Ks | "
+                    f"💜 Wave: {s.get('wave_total_ks', 0):,} Ks | "
+                    f"🟡 NUG: {s.get('nug_total_ks', 0):,} Ks\n"
+                    f"   • ⏳ Pending: {s.get('pending_count', 0)} ခု"
+                )
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
+        bot.edit_message_text("\n".join(lines), chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("pend_ok:"):
+        if not security.is_admin(user_id):
+            return
+        row_str = data.split(":", 1)[1]
+        if not row_str.isdigit():
+            return
+        ok, res_text = _confirm_and_issue_certificate(call.from_user, int(row_str))
+        rem = len(sheets.get_pending_donations())
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            telebot.types.InlineKeyboardButton(f"⏳ စိစစ်ရန် ကျန်ရှိ ({rem})", callback_data="adm_pending:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        bot.edit_message_text(res_text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("pend_edit:"):
+        if not security.is_admin(user_id):
+            return
+        row_str = data.split(":", 1)[1]
+        if not row_str.isdigit():
+            return
+        rec = sheets.get_donation_by_row(int(row_str))
+        if not rec or str(rec.get("Status", "")).strip().lower() != "pending":
+            kb = telebot.types.InlineKeyboardMarkup()
+            kb.add(telebot.types.InlineKeyboardButton("⏳ စိစစ်ရန် စာရင်း", callback_data="adm_pending:0"))
+            bot.edit_message_text("ℹ️ ဤမှတ်တမ်းကို စစ်ဆေးပြီးသား ဖြစ်နေပါသည်။", chat_id, msg_id, reply_markup=kb)
+            return
+        state.set_step(user_id, "admin_edit_amount")
+        state.update_data(user_id, pending_row_num=int(row_str))
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
+        bot.send_message(
+            chat_id,
+            f"✏️ <b>အတည်ပြုမည့် ပမာဏ အသစ်ကို ရိုက်ထည့်ပေးပါ</b>\n\n"
+            f"🎓 Student ID: <b>{html.escape(str(rec.get('Student ID', '')))}</b>\n"
+            f"💰 ကျောင်းသားထည့်ငွေ: {_format_amount_safe(rec.get('Entered Amount (Ks)', '0'))} Ks | "
+            f"OCR: {_format_amount_safe(rec.get('SS Amount (Ks)', '0'))} Ks\n\n"
+            "မှန်ကန်သော ကျပ်ပမာဏ (ဂဏန်းသာ - ဥပမာ <code>50000</code>) ကို ရိုက်ထည့်ပေးပါ 👇",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+        return
+
+    if data.startswith("pend_rej:"):
+        if not security.is_admin(user_id):
+            return
+        row_str = data.split(":", 1)[1]
+        if not row_str.isdigit():
+            return
+        ok, res_text = _reject_pending_donation(call.from_user, int(row_str))
+        rem = len(sheets.get_pending_donations())
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            telebot.types.InlineKeyboardButton(f"⏳ စိစစ်ရန် ကျန်ရှိ ({rem})", callback_data="adm_pending:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        bot.edit_message_text(res_text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
     if data == "adm_stats":
@@ -937,14 +1333,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
             bot.send_message(chat_id, MSG.NOT_MEMBER)
             return
         state.reset(user_id)
-        donation = sheets.get_latest_donation_by_user(user_id)
+        donation, err_msg = _check_user_certificate_eligibility(user_id)
         if not donation:
-            bot.send_message(chat_id, MSG.NO_CERTIFICATE)
+            bot.send_message(chat_id, err_msg or MSG.NO_CERTIFICATE)
             return
         bot.send_message(
             chat_id,
-            f"🎓 <b>လှူဒါန်းမှု လက်မှတ် ထုတ်ယူရန်</b>\n"
-            f"အသုံးပြုမည့် ပုံစံကို ရွေးချယ်ပါ (Default: <b>{html.escape(_display_name(call.from_user))}</b>):",
+            f"🎓 <b>ဂုဏ်ပြုလက်မှတ် ထုတ်ယူရန်</b>\n"
+            f"အသုံးပြုလိုသော ပုံစံကို ရွေးချယ်ပေးပါနော် (Default: <b>{html.escape(_display_name(call.from_user))}</b>):",
             parse_mode="HTML",
             reply_markup=_make_certificate_keyboard(),
         )
@@ -960,6 +1356,10 @@ def handle_callback(call: telebot.types.CallbackQuery):
     if data == "get_cert_custom":
         if not security.is_member_of_allowed_chat(bot, user_id):
             bot.send_message(chat_id, MSG.NOT_MEMBER)
+            return
+        donation, err_msg = _check_user_certificate_eligibility(user_id)
+        if not donation:
+            bot.send_message(chat_id, err_msg or MSG.NO_CERTIFICATE)
             return
         state.set_step(user_id, "waiting_cert_name")
         bot.send_message(chat_id, MSG.ASK_CERT_NAME)
@@ -986,7 +1386,8 @@ def handle_callback(call: telebot.types.CallbackQuery):
         if not methods:
             bot.send_message(
                 chat_id,
-                f"⚠️ <b>{html.escape(class_name)}</b> အတွက် ငွေလွှဲ အကောင့် မရှိသေးပါ။\nAdmin ထံ ဆက်သွယ်ပါ။",
+                f"🙏 <b>{html.escape(class_name)}</b> အတွက် ငွေလွှဲ အကောင့် မထည့်သွင်းရသေးပါခင်ဗျ/ရှင်။\n"
+                "ကျေးဇူးပြု၍ Admin ထံ ဆက်သွယ်ပေးပါနော်။",
                 parse_mode="HTML",
             )
             state.reset(user_id)
@@ -1073,23 +1474,23 @@ def handle_text(message: telebot.types.Message):
             bot.send_message(chat_id, MSG.NOT_MEMBER, reply_markup=telebot.types.ReplyKeyboardRemove())
             return
         state.reset(user_id)
-        donation = sheets.get_latest_donation_by_user(user_id)
+        donation, err_msg = _check_user_certificate_eligibility(user_id)
         if not donation:
             bot.send_message(
                 chat_id,
-                MSG.NO_CERTIFICATE,
+                err_msg or MSG.NO_CERTIFICATE,
                 reply_markup=telebot.types.ReplyKeyboardRemove(),
             )
             return
         bot.send_message(
             chat_id,
-            "🎓 လက်မှတ် ရွေးချယ်မှုများ 👇",
+            "🎓 ဂုဏ်ပြုလက်မှတ် ရွေးချယ်မှုများ 👇",
             reply_markup=telebot.types.ReplyKeyboardRemove(),
         )
         bot.send_message(
             chat_id,
-            f"🎓 <b>လှူဒါန်းမှု လက်မှတ် ထုတ်ယူရန်</b>\n"
-            f"အသုံးပြုမည့် ပုံစံကို ရွေးချယ်ပါ (Default: <b>{html.escape(_display_name(message.from_user))}</b>):",
+            f"🎓 <b>ဂုဏ်ပြုလက်မှတ် ထုတ်ယူရန်</b>\n"
+            f"အသုံးပြုလိုသော ပုံစံကို ရွေးချယ်ပေးပါနော် (Default: <b>{html.escape(_display_name(message.from_user))}</b>):",
             parse_mode="HTML",
             reply_markup=_make_certificate_keyboard(),
         )
@@ -1099,6 +1500,7 @@ def handle_text(message: telebot.types.Message):
         if not security.is_admin(user_id):
             bot.send_message(chat_id, MSG.NOT_ADMIN, reply_markup=telebot.types.ReplyKeyboardRemove())
             return
+        _sync_admin_profile_once(message.from_user)
         state.reset(user_id)
         bot.send_message(
             chat_id,
@@ -1110,6 +1512,24 @@ def handle_text(message: telebot.types.Message):
         return
 
     step = state.get_step(user_id)
+
+    # ── Admin pending amount override & confirm ───────────────────────────────
+    if step == "admin_edit_amount" and security.is_admin(user_id):
+        amount_raw = re.sub(r"[^0-9]", "", text)
+        if not amount_raw or int(amount_raw) <= 0:
+            bot.send_message(chat_id, MSG.INVALID_AMOUNT)
+            return
+        row_num = int(state.get_data(user_id).get("pending_row_num", 0))
+        state.reset(user_id)
+        ok, res_text = _confirm_and_issue_certificate(message.from_user, row_num, custom_amount=amount_raw)
+        rem = len(sheets.get_pending_donations())
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            telebot.types.InlineKeyboardButton(f"⏳ စိစစ်ရန် ကျန်ရှိ ({rem})", callback_data="adm_pending:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        bot.send_message(chat_id, res_text, parse_mode="HTML", reply_markup=kb)
+        return
 
     # ── Admin broadcast input (text) ──────────────────────────────────────────
     if step == "admin_broadcast" and security.is_admin(user_id):
@@ -1171,7 +1591,7 @@ def handle_text(message: telebot.types.Message):
         cancel_kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="cancel"))
         bot.send_message(
             chat_id,
-            "⚠️ ကျေးဇူးပြု၍ မှန်ကန်သော အချက်အလက် ပေးပို့ပါ သို့မဟုတ် /cancel နှိပ်ပါ",
+            "⚠️ ကျေးဇူးပြု၍ မှန်ကန်သော အချက်အလက် ပေးပို့ပေးပါနော် (သို့မဟုတ် /cancel နှိပ်၍ ပယ်ဖျက်နိုင်ပါသည်)",
             reply_markup=cancel_kb,
         )
 
@@ -1193,7 +1613,7 @@ def handle_photo(message: telebot.types.Message):
         return
 
     if step != "waiting_screenshot":
-        bot.send_message(chat_id, "⚠️ ယခု Screenshot မလိုအပ်သေးပါ။ 💰 လှူဒါန်းမည် ခလုတ်နှိပ်ပြီး ပြန်စပါ")
+        bot.send_message(chat_id, "🙏 ယခု Screenshot ပေးပို့ရန် မလိုအပ်သေးပါခင်ဗျ/ရှင်။ /start နှိပ်၍ ပြန်လည်စတင်ပေးပါနော်။")
         return
 
     wait = state.check_rate_limit(user_id, config.RATE_LIMIT_SECONDS)
@@ -1287,7 +1707,7 @@ def handle_photo(message: telebot.types.Message):
 
         if not saved:
             _safe_delete(chat_id, processing_msg.message_id)
-            bot.send_message(chat_id, "❌ မှတ်တမ်း တင်မရပါ။ ထပ်မံကြိုးစားပါ။")
+            bot.send_message(chat_id, "🙏 အားနာပါသည် — မှတ်တမ်း တင်မရသေးပါသဖြင့် ထပ်မံကြိုးစားပေးပါနော်။")
             state.set_step(user_id, "waiting_screenshot")
             return
 
@@ -1297,14 +1717,14 @@ def handle_photo(message: telebot.types.Message):
             raw_text = extracted.get("raw_text", "No raw text")
             bot.send_message(
                 chat_id,
-                f"⚠️ OCR ဖတ်ရှုပြီးသော်လည်း အချက်အလက်အချို့ မပြည့်စုံပါ:\n\n<pre>{html.escape(raw_text[:800])}</pre>",
+                f"ℹ️ OCR မှ အချက်အလက်အချို့ မပြည့်စုံသော်လည်း Admin မှ ကိုယ်တိုင်စစ်ဆေးပေးပါမည် 🙏\n\n<pre>{html.escape(raw_text[:800])}</pre>",
                 parse_mode="HTML",
             )
 
         state.record_submission(user_id)
         state.reset(user_id)
 
-        # ── Build thank-you message + Certificate button ───────────────────────
+        # ── Build polite pending-verification receipt (Certificate issued ONLY after Admin confirms)
         thank_you_tpl = sheets.get_setting("thank_you_message", MSG.DEFAULT_THANK_YOU)
         thank_you = thank_you_tpl.format(
             student_id     = student_id,
@@ -1315,16 +1735,47 @@ def handle_photo(message: telebot.types.Message):
             transaction_id = tx_id or "-",
             date_time      = extracted.get("date_time", "-"),
         )
+        if "စိစစ်" not in thank_you and "အတည်ပြု" not in thank_you:
+            thank_you = f"{thank_you}\n\n{MSG.PENDING_NOTICE}"
 
-        bot.send_message(chat_id, thank_you, reply_markup=_make_certificate_keyboard())
+        bot.send_message(chat_id, thank_you)
 
         if ss_amount and entered_amount and str(ss_amount).strip() != str(entered_amount).strip():
             bot.send_message(chat_id, MSG.AMOUNT_NOTE)
 
+        # ── Notify active admins immediately with 1-tap Pending Verification Card ──
+        try:
+            pending_list = sheets.get_pending_donations()
+            latest_pending = None
+            for rec in reversed(pending_list):
+                if str(rec.get("Telegram User ID", "")).strip() == str(user_id) and str(rec.get("Student ID", "")).strip() == student_id:
+                    latest_pending = rec
+                    break
+            if latest_pending:
+                alert_text, alert_kb = _build_pending_donation_card(
+                    latest_pending,
+                    index=0,
+                    total=len(pending_list),
+                    for_tab=False,
+                )
+                for aid in sheets.get_all_admin_ids():
+                    try:
+                        bot.send_message(
+                            aid,
+                            alert_text,
+                            parse_mode="HTML",
+                            reply_markup=alert_kb,
+                            disable_web_page_preview=True,
+                        )
+                    except Exception:
+                        pass
+        except Exception as notify_err:
+            print(f"[webhook] admin pending notification skipped: {notify_err}")
+
     except Exception as e:
         print(f"[webhook] handle_photo error: {e}")
         _safe_delete(chat_id, processing_msg.message_id)
-        bot.send_message(chat_id, "❌ အမှားတစ်ခု ဖြစ်ပွားသည်။ ထပ်မံကြိုးစားပါ။")
+        bot.send_message(chat_id, "🙏 အားနာပါသည် — အမှားအယွင်းတစ်ခု ဖြစ်ပွားနေပါသဖြင့် ထပ်မံကြိုးစားပေးပါနော်။")
         state.set_step(user_id, "waiting_screenshot")
 
 

@@ -12,6 +12,7 @@ State machine steps:
   processing          → screenshot received, OCR/Drive/Sheets running
   admin_broadcast     → admin selected target, waiting for text or media to broadcast
   admin_register_chat → admin tapped Register Existing Chat, waiting for @username/ID/forward
+  admin_edit_amount   → admin is entering verified amount (Ks) to confirm a pending donation
 """
 import time
 from typing import Optional

@@ -89,10 +89,16 @@ def is_member_of_allowed_chat(bot: telebot.TeleBot, user_id: int) -> bool:
 
 
 def is_admin(user_id: int | None) -> bool:
-    """Returns True if user_id is in the ADMIN_IDS list."""
+    """Returns True if user_id is in config.ADMIN_IDS or active in the Admins Google Sheet."""
     if user_id is None:
         return False
-    return user_id in config.ADMIN_IDS
+    if user_id in config.ADMIN_IDS:
+        return True
+    try:
+        from lib import sheets
+        return sheets.is_sheet_admin(user_id)
+    except Exception:
+        return False
 
 
 def _get_linked_chat_id(bot: telebot.TeleBot, chat_id: int) -> int | None:

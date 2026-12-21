@@ -1,5 +1,5 @@
 """
-api/setup.py — One-time Google Sheets tab initialization.
+api/setup.py — One-time / maintenance Google Sheets tab & monthly rollover initialization.
 Access: GET https://your-vercel-url/api/setup
 """
 import json
@@ -23,7 +23,9 @@ class handler(BaseHTTPRequestHandler):
             sheets.setup_sheets()
             self._send(200, json.dumps({
                 "ok": True,
-                "msg": "Sheets setup complete — all tabs created"
-            }))
+                "msg": "Sheets setup complete — Donations, Admins, and monthly summary tabs initialized",
+                "current_month_tab": sheets.month_tab_name(),
+                "admins_count": len(sheets.get_admins(active_only=True)),
+            }, ensure_ascii=False))
         except Exception as e:
             self._send(500, json.dumps({"ok": False, "error": str(e)}))

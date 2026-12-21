@@ -9,6 +9,15 @@
     },
     "api/seed.py": {
       "maxDuration": 30
+    },
+    "api/cron.py": {
+      "maxDuration": 30
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/cron",
+      "schedule": "30 17 * * *"
+    }
+  ]
 }

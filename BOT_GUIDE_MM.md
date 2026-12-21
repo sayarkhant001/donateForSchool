@@ -27,23 +27,25 @@
 
 ## ၂။ ကျောင်းသား / လှူဒါန်းသူများ အသုံးပြုနည်း
 
-အောက်ခြေမီနူး (Bottom Under-Menu) မပါဝင်ဘဲ Message များပေါ်ရှိ **Inline ခလုတ်များ** ဖြင့် သန့်ရှင်းလွယ်ကူစွာ အသုံးပြုနိုင်ပါသည် -
+အောက်ခြေမီနူး (Bottom Under-Menu) မပါဝင်ဘဲ Message များပေါ်ရှိ **Inline ခလုတ်များ** ဖြင့် ယဉ်ကျေးပျူငှာစွာ လမ်းညွှန်ပေးပြီး အလွယ်တကူ အသုံးပြုနိုင်ပါသည် -
 
-1. `/start` နှိပ်ပါ (သတ်မှတ်ထားသော Channel/Group အဖွဲ့ဝင်များနှင့် Admin များ ခွင့်ပြုသည်)။
+1. `/start` နှိပ်ပါ (သတ်မှတ်ထားသော ကျောင်း Channel/Group အဖွဲ့ဝင်များနှင့် Admin များ ခွင့်ပြုသည်)။
 2. ကြိုဆိုစာအောက်ရှိ Inline ခလုတ်များမှ ရွေးချယ်ပါ -
-   - **🚀 ဆက်လုပ်ရန်** — လှူဒါန်းမှု စတင်ရန်
-   - **🎓 လက်မှတ် ထုတ်ယူမည်** — PDF ဂုဏ်ပြုလက်မှတ် ထုတ်ယူရန်
+   - **🚀 စတင်လှူဒါန်းမည်** — လှူဒါန်းမှု စတင်ရန်
+   - **🎓 လက်မှတ် ထုတ်ယူမည်** — Admin အတည်ပြုပြီးသား လှူဒါန်းမှုအတွက် PDF ဂုဏ်ပြုလက်မှတ် ထုတ်ယူရန်
    - *(Admin များအတွက်)* **👨‍💼 Admin ထိန်းချုပ်ခန်းမ** — Admin မီနူး ဖွင့်ရန်
 3. **Student ID** (ဥပမာ `G9A001`) ရိုက်ထည့်ပြီး **တန်း (Grade)** နှင့် **ငွေလွှဲနည်းလမ်း (KBZPay / WavePay / NUGPay)** ခလုတ်ကို ရွေးချယ်ပါ။
 4. **ပမာဏ (Ks)** ရိုက်ထည့်ပြီး **Transaction Screenshot (၁ ပုံ)** ပေးပို့ပါ။
-5. OCR မှ `Success` ဖြစ်ကြောင်း၊ Transaction ID မထပ်ကြောင်း (Student ID တူလျှင်) နှင့် ငွေလွှဲလက်ခံ Account ကိုက်ညီကြောင်း စစ်ဆေးပြီး Google Drive + Google Sheets တွင် သိမ်းဆည်းပေးမည်။ (လုပ်ဆောင်နေမှုကို ရပ်တန့်လိုပါက `/cancel` နှိပ်နိုင်သည်)။
+5. OCR မှ `Success` ဖြစ်ကြောင်း၊ Transaction ID မထပ်ကြောင်း နှင့် ငွေလွှဲလက်ခံ Account ကိုက်ညီကြောင်း စစ်ဆေးပြီး Google Drive + Google Sheets တွင် **Pending (စိစစ်ဆဲ)** အဖြစ် သိမ်းဆည်းကာ Admin ထံ ချက်ချင်း အကြောင်းကြားပေးမည်။ (လုပ်ဆောင်နေမှုကို ရပ်တန့်လိုပါက `/cancel` နှိပ်နိုင်သည်)။
 
 ---
 
-## ၃။ PDF လက်မှတ် (Certificate) ထုတ်ပေးပုံ
+## ၃။ Admin အတည်ပြုခြင်းနှင့် PDF လက်မှတ် (Certificate) ထုတ်ပေးပုံ
 
+- **Admin စစ်ဆေးအတည်ပြုပြီးမှသာ လက်မှတ်ထုတ်ပေးခြင်း:** ကျောင်းသား ပေးပို့သော Screenshot နှင့် ပမာဏကို Admin မှ `/admin` → **⏳ စိစစ်ရန် အလှူများ** Tab တွင် စစ်ဆေး၍ **✅ အတည်ပြုမည်** (သို့) **✏️ ပမာဏပြင် + အတည်ပြု** နှိပ်လိုက်သည်နှင့် ကျောင်းသားထံ ဂုဏ်ပြုလက်မှတ် PDF ကို အလိုအလျောက် ပေးပို့ပေးပါမည်။
+- **Pending အခြေအနေ:** Admin မအတည်ပြုသေးမီ `/certificate` (သို့) **🎓 လက်မှတ် ထုတ်ယူမည်** နှိပ်ပါက စိစစ်နေဆဲဖြစ်ကြောင်း ယဉ်ကျေးစွာ အသိပေးပါမည်။
 - **အမည်:** `/certificate <Name>` သို့မဟုတ် **✏️ အမည်ပြောင်းပြီး ထုတ်ယူမည်** ခလုတ်ဖြင့် စိတ်ကြိုက်အမည် ရိုက်ထည့်နိုင်သည် (မထည့်ပါက Telegram Display Name ကို သုံးသည်)။
-- **ပမာဏ:** Screenshot ပမာဏနှင့် ကျောင်းသား ရိုက်ထည့်သော ပမာဏ မတူညီသည့်အခါ **ကျောင်းသား ရိုက်ထည့်ထားသော ပမာဏ (`Entered Amount (Ks)`) ကိုသာ ဦးစားပေး ယူ၍** လက်မှတ်ပေါ်တွင် ရိုက်နှိပ်ပေးပါသည်။
+- **ပမာဏ:** Admin မှ အတည်ပြုထားသော ပမာဏ (`Confirmed Amount (Ks)` / ကျောင်းသား ရိုက်ထည့်ထားသော ပမာဏ `Entered Amount (Ks)`) ကို ယူ၍ လက်မှတ်ပေါ်တွင် ရိုက်နှိပ်ပေးပါသည်။
 - **ရက်စွဲ:** **လက်မှတ် ထုတ်ပေးသည့် အချိန် (Time of Issue)** ၏ မြန်မာစံတော်ချိန် (`MMT UTC+6:30`) ရက်စွဲကို အလိုအလျောက် ပြောင်းလဲ ထည့်သွင်းပေးပါသည်။
 
 ---
@@ -94,24 +96,30 @@ Admin Panel မှ Group နှင့် Channel များကို အော
 ## ၇။ Admin ခလုတ်မီနူး (မြန်မာဘာသာ)
 
 Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အောက်ရှိ **👨‍💼 Admin ထိန်းချုပ်ခန်းမ** Inline ခလုတ်ကို နှိပ်၍ဖြစ်စေ ဖွင့်နိုင်သည် -
-- **📊 စာရင်းအင်း** — ယနေ့နှင့် ဤလ (MMT) လှူဒါန်းငွေ စာရင်း
+- **⏳ စိစစ်ရန် အလှူများ** — Pending ဖြစ်နေသော လှူဒါန်းမှုများ၏ Screenshot၊ TX ID နှင့် ပမာဏကို ကြည့်ရှုပြီး **✅ အတည်ပြုမည်** / **✏️ ပမာဏပြင် + အတည်ပြု** / **❌ ငြင်းပယ်မည်** (အတည်ပြုပြီးသည်နှင့် ကျောင်းသားထံ လက်မှတ် အလိုအလျောက် ပို့ပေးသည်)
+- **📊 စာရင်းအင်း** — ယနေ့နှင့် ဤလ (MMT) အတည်ပြုပြီး လှူဒါန်းငွေ စာရင်း (KBZ / Wave / NUG) + Pending စာရင်း
 - **💳 ငွေလွှဲအကောင့်များ** — တန်းအလိုက် KBZ/Wave/NUG အကောင့်များ
 - **📢 Broadcast ပို့မည်** — အုပ်စုအလိုက် စာသား/မီဒီယာ Broadcast ပို့မည်
 - **📂 Group / Channel များ** — စာရင်းသွင်းထားသော Chat များ၏ Category ပြောင်းမည် / စာရင်းမှ ဖယ်မည်
 - **➕ Group / Channel ထည့်မည်** — 1-Tap ဖြင့် Group/Channel ထဲ ထည့်မည်
 - **📜 စည်းကမ်းမှတ်တမ်း** — နောက်ဆုံး ဖျက်သိမ်း/Mute မှတ်တမ်း ၁၀ ခု
+- **📆 YYYY Month Sync** — လစဉ် Google Sheet Tab နှင့် စာရင်းချုပ် (Monthly / KBZPay / WavePay / NUGPay Totals) ကို ချက်ချင်း Sync စစ်ဆေးရန်
 - *(Group ထဲတွင် Mute ဖြုတ်လိုပါက User ၏ စာကို Reply ပြန်၍ `/unmute` ပို့နိုင်သည်)*
 
 ---
 
-## ၈။ Google Sheets Tab များ ဖွဲ့စည်းပုံ
+## ၈။ Google Sheets Tab များနှင့် လစဉ် အလိုအလျောက် စနစ်
 
-1. **`Donations` (၁၄ ကော်လံ):** `Submitted At`, `Student ID`, `Class`, `Payment Method`, `Entered Amount (Ks)`, `SS Amount (Ks)`, `Transaction Date & Time`, `From Account`, `To Account`, `Transaction ID`, `Screenshot Link`, `Submitted By`, `Telegram User ID`, `Amount Match`
-2. **`Payment Accounts`:** `Class`, `KBZ Name`, `KBZ Number`, `Wave Name`, `Wave Number`, `NUG Name`, `NUG Number`, `Active`
-3. **`Settings`:** `Key`, `Value`
-4. **`Users`:** `User ID`, `Username`, `First Seen`
-5. **`Monitored Chats`:** `Chat ID`, `Title`, `Type`, `Status`, `Updated At`, `Category`
-6. **`Moderation Logs`:** စည်းကမ်းချိုးဖောက်မှု မှတ်တမ်းများ
+1. **`Donations` (Master Start-to-End ၁၈ ကော်လံ A–R):** `Submitted At`, `Student ID`, `Class`, `Payment Method`, `Entered Amount (Ks)`, `SS Amount (Ks)`, `Transaction Date & Time`, `From Account`, `To Account`, `Transaction ID`, `Screenshot Link`, `Submitted By`, `Telegram User ID`, `Amount Match`, `Status`, `Confirmed Amount (Ks)`, `Confirmed By`, `Confirmed At`
+2. **`Admins` (Admin Users Data):** `Admin User ID`, `Full Name`, `Username`, `Role`, `Status`, `Added At`, `Added By`, `Notes` (ဤ Tab ထဲတွင် Active Admin အသစ် ထပ်ထည့်နိုင်သည်)
+3. **လစဉ် Sheet များ (`YYYY Month`, ဥပမာ `2026 December`, `2027 January`):**
+   - **Monthly Summary (Rows 1–8):** `Monthly Total (Confirmed)`, `KBZPay Total (Confirmed)`, `WavePay Total (Confirmed)`, `NUGPay Total (Confirmed)`, `Pending Verification`, `Rejected` တို့ကို Google Sheets `SUMIFS` / `COUNTIF` Formula များဖြင့် အလိုအလျောက် တွက်ချက်ပြသပေးသည်။
+   - **လစဉ် အလိုအလျောက် ဖန်တီးခြင်း (Automation):** Vercel Cron (`/api/cron` — နေ့စဉ် `00:00 MMT`) နှင့် လှူဒါန်းမှု အသစ်ဝင်/အတည်ပြုတိုင်း `ensure_current_month_sheet()` မှ လသစ်ရောက်သည်နှင့် Tab အသစ် (ဥပမာ `2027 January`) ကို အလိုအလျောက် ဖန်တီးပြီး ဒေတာနှင့် Summary Formula များကို ထည့်သွင်းပေးပါသည်။
+4. **`Payment Accounts`:** `Class`, `KBZ Name`, `KBZ Number`, `Wave Name`, `Wave Number`, `NUG Name`, `NUG Number`, `Active`
+5. **`Settings`:** `Key`, `Value`
+6. **`Users`:** `User ID`, `Username`, `First Seen`
+7. **`Monitored Chats`:** `Chat ID`, `Title`, `Type`, `Status`, `Updated At`, `Category`
+8. **`Moderation Logs`:** စည်းကမ်းချိုးဖောက်မှု မှတ်တမ်းများ
 
 ---
 
