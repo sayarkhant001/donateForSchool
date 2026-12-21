@@ -1300,6 +1300,53 @@ class TestEndToEndBotFlows(unittest.TestCase):
             self.assertTrue(idx_payload["ok"])
             self.assertIn("synced_months", idx_payload)
 
+    def test_all_sheets_decorated_like_monthly_and_classes_from_payments(self):
+        # Populate Payment Accounts with Active, Inactive, and Missing-number classes
+        ws_acc = self.fake_ss.worksheet("Payment Accounts")
+        ws_acc.append_row(["Grade 10", "Daw Aye", "09981059064", "", "", "", "", "TRUE"])
+        ws_acc.append_row(["Grade 11", "Daw Aye", "09981059064", "", "", "", "", "FALSE"])  # inactive!
+        ws_acc.append_row(["Grade 12", "Daw Aye", "", "", "", "", "", "TRUE"])              # no account number!
+
+        # Decorate EVERY tab across the spreadsheet into Banner + Summary + Table format
+        decorated = sheets.decorate_all_sheets()
+        for expected_tab in (
+            "Donations", "Admins", "Payment Accounts", "Users",
+            "Monitored Chats", "Moderation Settings", "Moderation Logs", "Settings",
+        ):
+            self.assertIn(expected_tab, decorated)
+            rows = self.fake_ss.worksheet(expected_tab).rows
+            self.assertTrue(rows[0][0].startswith(("📊", "👨‍💼", "💳", "👥", "🛡️", "⚙️", "📜", "🔧")), rows[0])
+            self.assertEqual(rows[1][0], "Summary Category")
+            self.assertTrue(str(rows[2][1]).startswith("="), f"Expected KPI formula in {expected_tab}: {rows[2]}")
+
+        # Verify Donations has the exact same 6-row summary formula block as Monthly sheets
+        don_rows = self.fake_ss.worksheet("Donations").rows
+        self.assertIn('=SUMIFS(P11:P, O11:O, "Confirmed")', don_rows[2][1])
+        self.assertEqual(don_rows[9][0], "Submitted At")
+
+        # Verify Payment Accounts only exposes Active classes with payment numbers after Student ID!
+        uid = 6100
+        sheets.register_user(uid, "mgmg_id")
+        app.bot.send_message.reset_mock()
+        app.handle_text(_make_message(text="g10b007", chat_type="private", chat_id=uid, user_id=uid, username="mgmg_id"))
+        self.assertEqual(state.get_step(uid), "waiting_class")
+        cls_kb = app.bot.send_message.call_args[1]["reply_markup"]
+        cls_cbs = [btn.callback_data for row in cls_kb.keyboard for btn in row]
+        self.assertIn("class:Grade 9", cls_cbs)
+        self.assertIn("class:Grade 10", cls_cbs)
+        self.assertNotIn("class:Grade 11", cls_cbs)
+        self.assertNotIn("class:Grade 12", cls_cbs)
+        self.assertIn("cancel", cls_cbs)
+
+        # Simulate Vercel cold-start (wiping in-memory RAM state mid-flow) -> recovers from Users sheet!
+        state._states.clear()
+        self.assertEqual(state.get_step(uid), "waiting_class")
+        self.assertEqual(state.get_data(uid).get("student_id"), "G10B007")
+
+        call_cls = MagicMock(id="cb_c10", from_user=_make_user(uid, "Mg", "Mg", "mgmg_id"), message=MagicMock(chat=MagicMock(id=uid, type="private"), message_id=91), data="class:Grade 10")
+        app.handle_callback(call_cls)
+        self.assertEqual(state.get_step(uid), "waiting_method")
+
 
 if __name__ == "__main__":
     unittest.main()

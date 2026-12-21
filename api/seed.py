@@ -52,32 +52,31 @@ def build_rows() -> list[list[str]]:
 
 def seed_sheets(force: bool = False) -> dict:
     results = {}
+    sheets.setup_sheets()
 
     # ── Payment Accounts ──────────────────────────────────────────
-    ws_acc = sheets.get_sheet("Payment Accounts")
-    existing = ws_acc.get_all_values()
+    existing_accounts = sheets.get_all_accounts()
     rows = build_rows()
 
-    if force or len(existing) <= 1:
+    if force or not existing_accounts:
+        ws_acc = sheets.get_sheet("Payment Accounts")
         ws_acc.clear()
         ws_acc.append_row(ACCOUNTS_HEADER)
         ws_acc.append_rows(rows, value_input_option="USER_ENTERED")
         results["payment_accounts"] = f"Added {len(rows)} rows (1 row per class, 3 methods as columns)"
     else:
-        results["payment_accounts"] = f"Already has {len(existing)-1} rows — use ?force=1 to reset"
+        results["payment_accounts"] = f"Already has {len(existing_accounts)} rows — use ?force=1 to reset"
 
     # ── Settings ──────────────────────────────────────────────────
-    ws_set = sheets.get_sheet("Settings")
-    existing2 = ws_set.get_all_values()
-
-    if force or len(existing2) <= 1:
-        ws_set.clear()
-        ws_set.append_row(SETTINGS_HEADER)
-        ws_set.append_rows(SETTINGS, value_input_option="USER_ENTERED")
+    existing_settings = sheets.get_settings(force_refresh=True)
+    if force or not existing_settings:
+        for k, v in SETTINGS:
+            sheets.set_setting(k, v)
         results["settings"] = f"Added {len(SETTINGS)} rows"
     else:
-        results["settings"] = f"Already has {len(existing2)-1} rows — use ?force=1 to reset"
+        results["settings"] = f"Already has {len(existing_settings)} keys — use ?force=1 to reset"
 
+    sheets.decorate_all_sheets()
     return results
 
 

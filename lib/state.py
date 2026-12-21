@@ -27,11 +27,48 @@ _rate_limits: dict[int, float] = {}
 _strikes: dict[tuple[int, int], int] = {}
 
 
+def _sync_from_sheet_if_idle(user_id: int):
+    """Hydrate in-memory state from Users sheet when serverless container cold-starts or is stale."""
+    if not user_id or user_id <= 0:
+        return
+    cur_step = _states.get(user_id, {}).get("step", "idle")
+    if cur_step != "idle":
+        return
+    try:
+        from lib import sheets
+        sess = sheets.load_user_session(user_id)
+        if sess and sess.get("step") and sess.get("step") != "idle":
+            _states[user_id] = {
+                "step": sess["step"],
+                "data": dict(sess.get("data", {})),
+                "last_active": time.time(),
+            }
+    except Exception:
+        pass
+
+
+def _persist_to_sheet(user_id: int):
+    """Best-effort write-through of active DM step/data to Users sheet across Vercel containers."""
+    if not user_id or user_id <= 0:
+        return
+    try:
+        from lib import sheets
+        entry = _states.get(user_id)
+        if not entry:
+            sheets.save_user_session(user_id, "idle", {})
+        else:
+            sheets.save_user_session(user_id, entry.get("step", "idle"), dict(entry.get("data", {})))
+    except Exception:
+        pass
+
+
 def get_step(user_id: int) -> str:
+    _sync_from_sheet_if_idle(user_id)
     return _states.get(user_id, {}).get("step", "idle")
 
 
 def get_data(user_id: int) -> dict:
+    _sync_from_sheet_if_idle(user_id)
     return _states.get(user_id, {}).get("data", {})
 
 
@@ -41,17 +78,21 @@ def set_step(user_id: int, step: str):
     else:
         _states[user_id]["step"] = step
         _states[user_id]["last_active"] = time.time()
+    _persist_to_sheet(user_id)
 
 
 def update_data(user_id: int, **kwargs):
+    _sync_from_sheet_if_idle(user_id)
     if user_id not in _states:
         _states[user_id] = {"step": "idle", "data": {}, "last_active": time.time()}
     _states[user_id]["data"].update(kwargs)
     _states[user_id]["last_active"] = time.time()
+    _persist_to_sheet(user_id)
 
 
 def reset(user_id: int):
     _states.pop(user_id, None)
+    _persist_to_sheet(user_id)
 
 
 def check_rate_limit(user_id: int, limit_seconds: int) -> Optional[int]:

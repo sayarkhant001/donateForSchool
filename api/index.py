@@ -54,12 +54,13 @@ def _display_name(user: telebot.types.User | None) -> str:
 
 
 def _make_class_keyboard(classes: list[str]) -> telebot.types.InlineKeyboardMarkup:
-    kb = telebot.types.InlineKeyboardMarkup(row_width=3)
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
     buttons = [
-        telebot.types.InlineKeyboardButton(c, callback_data=f"class:{c}")
+        telebot.types.InlineKeyboardButton(f"📚 {c}", callback_data=f"class:{c}")
         for c in classes
     ]
     kb.add(*buttons)
+    kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="cancel"))
     return kb
 
 
@@ -331,7 +332,7 @@ def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
         telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
     )
     kb.add(
-        telebot.types.InlineKeyboardButton(f"📆 {month_label} Sync", callback_data="adm_sync_month"),
+        telebot.types.InlineKeyboardButton("📆 Sheets အားလုံး Sync & Decorate", callback_data="adm_sync_month"),
     )
     return text, kb
 
@@ -1142,8 +1143,13 @@ def handle_callback(call: telebot.types.CallbackQuery):
     if data == "adm_sync_month":
         if not security.is_admin(user_id):
             return
+        decorated_tabs = sheets.decorate_all_sheets()
         synced = sheets.sync_all_monthly_sheets()
-        lines = ["📆 <b>လစဉ် Google Sheets စာရင်းချုပ် Sync ပြီးပါပြီ</b>", "─────────────────────"]
+        lines = [
+            "📆 <b>Google Sheets အားလုံး Decorate & Sync ပြီးပါပြီ</b>",
+            f"✨ Tabs ({len(decorated_tabs)}): <code>{html.escape(', '.join(decorated_tabs))}</code>",
+            "─────────────────────",
+        ]
         for s in synced:
             if "error" in s:
                 lines.append(f"⚠️ <b>{html.escape(s.get('tab_title', ''))}</b>: {html.escape(s['error'])}")
@@ -1368,8 +1374,11 @@ def handle_callback(call: telebot.types.CallbackQuery):
 
     # ── begin (after welcome) ─────────────────────────────────────────────────
     if data == "begin":
+        state.reset(user_id)
         state.set_step(user_id, "waiting_student_id")
-        bot.send_message(chat_id, MSG.ASK_STUDENT_ID)
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="cancel"))
+        bot.send_message(chat_id, MSG.ASK_STUDENT_ID, reply_markup=kb)
         return
 
     # ── cancel ────────────────────────────────────────────────────────────────
@@ -1547,19 +1556,30 @@ def handle_text(message: telebot.types.Message):
         _send_certificate_for_user(chat_id, message.from_user, custom_name=text)
         return
 
-    # ── Student ID input ──────────────────────────────────────────────────────
-    if step == "waiting_student_id":
+    # ── Student ID input (also auto-detected if typed directly from idle!) ───
+    looks_like_direct_student_id = (
+        step == "idle"
+        and bool(re.match(r"^[A-Za-z][A-Za-z0-9-]{1,15}$", text))
+        and bool(re.search(r"\d", text))
+        and security.is_member_of_allowed_chat(bot, user_id)
+    )
+    if step == "waiting_student_id" or looks_like_direct_student_id:
         normalized = _normalize_student_id(text)
         if len(normalized) < 3:
             bot.send_message(chat_id, MSG.INVALID_STUDENT_ID)
             return
         state.update_data(user_id, student_id=normalized)
-        state.set_step(user_id, "waiting_class")
-
-        classes = sheets.get_all_classes()
+        classes = sheets.get_all_classes(active_only=True)
         if not classes:
-            classes = [f"Grade {i}" for i in range(1, 13)]
+            state.reset(user_id)
+            bot.send_message(
+                chat_id,
+                "🙏 ယခုလက်ရှိ ငွေလွှဲလက်ခံမည့် တန်း (Class) စာရင်း မထည့်သွင်းရသေးပါခင်ဗျ/ရှင်။\n"
+                "ကျေးဇူးပြု၍ Admin ထံ ဆက်သွယ်ပေးပါနော် 🙏",
+            )
+            return
 
+        state.set_step(user_id, "waiting_class")
         kb = _make_class_keyboard(classes)
         bot.send_message(
             chat_id,
