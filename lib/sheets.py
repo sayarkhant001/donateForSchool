@@ -412,6 +412,36 @@ def remove_custom_banned_word(word: str) -> tuple[bool, list[str]]:
     return ok, filtered
 
 
+def get_custom_allowed_words() -> list[str]:
+    raw = get_setting("mod_allowed_words", "")
+    if not raw:
+        return []
+    parts = [w.strip() for w in raw.replace("\n", ",").split(",")]
+    return [w for w in parts if w]
+
+
+def add_custom_allowed_word(word: str) -> tuple[bool, list[str]]:
+    w = word.strip().lower()
+    if not w:
+        return False, get_custom_allowed_words()
+    words = get_custom_allowed_words()
+    if w not in [x.lower() for x in words]:
+        words.append(w)
+        ok = set_setting("mod_allowed_words", ", ".join(words))
+        return ok, words
+    return True, words
+
+
+def remove_custom_allowed_word(word: str) -> tuple[bool, list[str]]:
+    w = word.strip().lower()
+    words = get_custom_allowed_words()
+    filtered = [x for x in words if x.lower() != w]
+    if len(filtered) == len(words):
+        return False, words
+    ok = set_setting("mod_allowed_words", ", ".join(filtered))
+    return ok, filtered
+
+
 # ─── Stats ────────────────────────────────────────────────────────────────────
 
 def _normalize_method_key(method: str) -> str:

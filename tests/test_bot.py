@@ -829,13 +829,13 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.cmd_certificate(_make_message(text="/certificate", chat_type="private", chat_id=uid_no_don, user_id=uid_no_don))
         self.assertIn(MSG.NO_CERTIFICATE, app.bot.send_message.call_args[0][1])
 
-        # Custom certificate name flow for existing donor (seed row)
+        # Custom certificate name flow for existing donor (mismatched SS vs student amount, older slip date)
         uid_donor = 7772
         self.fake_ss.worksheet("Donations").append_row([
-            "2026-08-12 01:00:00 PM MMT", "G10B005", "Grade 10", "Wave",
-            "25000", "25000", "2026-08-12 12:55:00 PM MMT",
+            "2025-01-10 01:00:00 PM MMT", "G10B005", "Grade 10", "Wave",
+            "25000", "50000", "2025-01-10 12:55:00 PM MMT",
             "09111111111", "09941197735", "TX_CERT_1",
-            "https://drive/1", "donor", str(uid_donor), "match",
+            "https://drive/1", "donor", str(uid_donor), "mismatch",
         ])
         call_custom = MagicMock()
         call_custom.id = "cb_cc"
@@ -845,10 +845,36 @@ class TestEndToEndBotFlows(unittest.TestCase):
         app.handle_callback(call_custom)
         self.assertEqual(state.get_step(uid_donor), "waiting_cert_name")
 
-        app.handle_text(_make_message(text="Daw Mya Mya", chat_type="private", chat_id=uid_donor, user_id=uid_donor))
+        with patch("api.index.cert.generate_certificate_pdf", wraps=cert.generate_certificate_pdf) as mock_gen:
+            app.handle_text(_make_message(text="Daw Mya Mya", chat_type="private", chat_id=uid_donor, user_id=uid_donor))
+            mock_gen.assert_called_once()
+            _, kwargs = mock_gen.call_args
+            # Must take student-entered amount (25000), NOT SS amount (50000), and issue-time date_str=""
+            self.assertEqual(kwargs["amount"], "25000")
+            self.assertEqual(kwargs["date_str"], "")
+            self.assertEqual(kwargs["name"], "Daw Mya Mya")
+
         self.assertEqual(state.get_step(uid_donor), "idle")
         app.bot.send_document.assert_called_once()
         self.assertTrue(app.bot.send_document.call_args[0][1].read().startswith(b"%PDF"))
+
+    def test_admin_allowword_whitelist_overrides_builtin(self):
+        admin_uid = 999001
+        # Normally 'nudes' is blocked
+        stud_msg = _make_message(text="Discuss nudes safety lesson", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=301)
+        app.handle_group_message(stud_msg)
+        app.bot.delete_message.assert_called_with(-100555666, 301)
+        app.bot.delete_message.reset_mock()
+
+        # Admin whitelists 'nudes'
+        app.handle_group_message(_make_message(text="/allowword nudes", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=302))
+        app.handle_group_message(_make_message(text="Discuss nudes safety lesson", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=303))
+        app.bot.delete_message.assert_not_called()
+
+        # Admin removes whitelist -> blocked again
+        app.handle_group_message(_make_message(text="/unallowword nudes", chat_type="supergroup", chat_id=-100555666, user_id=admin_uid, message_id=304))
+        app.handle_group_message(_make_message(text="Discuss nudes safety lesson", chat_type="supergroup", chat_id=-100555666, user_id=1001, message_id=305))
+        app.bot.delete_message.assert_called_with(-100555666, 305)
 
     def test_group_admin_banword_and_media_lock(self):
         admin_uid = 999001

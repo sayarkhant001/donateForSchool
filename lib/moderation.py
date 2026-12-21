@@ -403,6 +403,7 @@ def _check_spaced_obfuscation(text_lower: str) -> str | None:
 def detect_violating_text(
     text: str,
     custom_words: list[str] | None = None,
+    allowed_words: list[str] | None = None,
     use_cloud_ai: bool = True,
 ) -> tuple[bool, str, str]:
     """
@@ -415,8 +416,27 @@ def detect_violating_text(
     if not text or not text.strip():
         return False, "", ""
 
-    norm = normalize_text(text)
-    raw_nfkc = _ZERO_WIDTH_RE.sub("", text)
+    # Strip admin-whitelisted words/phrases before rule evaluation
+    working_text = text
+    if allowed_words:
+        for aw in allowed_words:
+            aw_clean = aw.strip()
+            if not aw_clean:
+                continue
+            if any("\u1000" <= ch <= "\u109f" for ch in aw_clean):
+                working_text = working_text.replace(aw_clean, " ")
+            else:
+                working_text = re.sub(
+                    rf"(?<![A-Za-z0-9]){re.escape(aw_clean)}(?![A-Za-z0-9])",
+                    " ",
+                    working_text,
+                    flags=re.IGNORECASE,
+                )
+        if not working_text.strip():
+            return False, "", ""
+
+    norm = normalize_text(working_text)
+    raw_nfkc = _ZERO_WIDTH_RE.sub("", working_text)
     raw_nfkc = unicodedata.normalize("NFKC", raw_nfkc).translate(_HOMOGLYPH_MAP)
     zg_variant = _normalize_zawgyi_to_unicode(raw_nfkc, force=True)
     lower = norm.lower()
@@ -934,7 +954,10 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
         # Enforce strictly for non-admins; for admins/channels, enforce only explicit NSFW/slurs if desired
         if combined_text and not sender_is_admin:
             custom_words = sheets.get_custom_banned_words()
-            hit, cat, reason = detect_violating_text(combined_text, custom_words=custom_words)
+            allowed_words = sheets.get_custom_allowed_words()
+            hit, cat, reason = detect_violating_text(
+                combined_text, custom_words=custom_words, allowed_words=allowed_words
+            )
             if hit:
                 return {
                     "violating": True,
@@ -944,16 +967,22 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
                     "settings": settings,
                 }
         elif combined_text and sender_is_admin:
-            # Even in channels/admin posts, block unambiguous explicit NSFW terms
-            hit, cat, reason = detect_violating_text(combined_text, custom_words=None, use_cloud_ai=False)
-            if hit and cat == "nsfw_text":
-                return {
-                    "violating": True,
-                    "category": cat,
-                    "reason": reason,
-                    "sender_is_admin": True,
-                    "settings": settings,
-                }
+            # Allow admins to run moderation management/test commands containing target terms
+            cmd_head = combined_text.lstrip().split()[0].split("@")[0].lower() if combined_text.strip() else ""
+            if cmd_head not in ("/banword", "/unbanword", "/allowword", "/unallowword", "/test_mod"):
+                # Even in channels/admin posts, block unambiguous explicit NSFW terms
+                allowed_words = sheets.get_custom_allowed_words()
+                hit, cat, reason = detect_violating_text(
+                    combined_text, custom_words=None, allowed_words=allowed_words, use_cloud_ai=False
+                )
+                if hit and cat == "nsfw_text":
+                    return {
+                        "violating": True,
+                        "category": cat,
+                        "reason": reason,
+                        "sender_is_admin": True,
+                        "settings": settings,
+                    }
 
     # 3. Nude-proof media check
     hit_media, media_cat, media_reason = detect_nsfw_media(

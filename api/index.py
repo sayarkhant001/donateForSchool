@@ -185,16 +185,14 @@ def _send_certificate_for_user(
     wait_msg = bot.send_message(chat_id, MSG.CERTIFICATE_GENERATING)
     try:
         student_id = str(donation.get("Student ID", "")).strip()
+        # Always prioritize student-entered amount over OCR SS amount (e.g. dual-student slips)
         amount = str(
             donation.get("Entered Amount (Ks)")
             or donation.get("SS Amount (Ks)")
             or "0"
         ).strip()
-        date_str = str(
-            donation.get("Transaction Date & Time")
-            or donation.get("Submitted At")
-            or ""
-        ).strip()
+        # Use current MMT date at the time of certificate issue
+        date_str = ""
         name = (custom_name or "").strip() or _display_name(user)
         fallback = student_id or "Valued Donor"
 
@@ -396,6 +394,49 @@ def _handle_banwords_list(chat_id: int):
     bot.send_message(chat_id, f"🚫 <b>Custom Banned Words ({len(words)})</b>\n{formatted}", parse_mode="HTML")
 
 
+def _handle_allowword(message: telebot.types.Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        bot.send_message(message.chat.id, "Usage: /allowword <word_or_phrase>")
+        return
+    word = parts[1].strip()
+    ok, words = sheets.add_custom_allowed_word(word)
+    if ok:
+        bot.send_message(
+            message.chat.id,
+            f"✅ Whitelisted term: <code>{html.escape(word)}</code>\nTotal whitelisted terms: {len(words)}",
+            parse_mode="HTML",
+        )
+    else:
+        bot.send_message(message.chat.id, "❌ Could not save whitelist word.")
+
+
+def _handle_unallowword(message: telebot.types.Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        bot.send_message(message.chat.id, "Usage: /unallowword <word_or_phrase>")
+        return
+    word = parts[1].strip()
+    ok, words = sheets.remove_custom_allowed_word(word)
+    if ok:
+        bot.send_message(
+            message.chat.id,
+            f"✅ Removed whitelist term: <code>{html.escape(word)}</code>\nRemaining whitelisted terms: {len(words)}",
+            parse_mode="HTML",
+        )
+    else:
+        bot.send_message(message.chat.id, f"⚠️ Whitelist term not found: <code>{html.escape(word)}</code>", parse_mode="HTML")
+
+
+def _handle_allowwords_list(chat_id: int):
+    words = sheets.get_custom_allowed_words()
+    if not words:
+        bot.send_message(chat_id, "📭 No whitelisted words added yet.")
+        return
+    formatted = "\n".join(f"• <code>{html.escape(w)}</code>" for w in words)
+    bot.send_message(chat_id, f"✅ <b>Whitelisted Words ({len(words)})</b>\n{formatted}", parse_mode="HTML")
+
+
 def _handle_mod_logs(chat_id: int):
     logs = sheets.get_recent_mod_logs(limit=10)
     if not logs:
@@ -459,7 +500,10 @@ def _handle_test_mod(message: telebot.types.Message):
     sample = parts[1].strip()
     has_link, link_detail = moderation.detect_links_in_text(sample)
     custom_words = sheets.get_custom_banned_words()
-    has_viol, cat, reason = moderation.detect_violating_text(sample, custom_words=custom_words, use_cloud_ai=False)
+    allowed_words = sheets.get_custom_allowed_words()
+    has_viol, cat, reason = moderation.detect_violating_text(
+        sample, custom_words=custom_words, allowed_words=allowed_words, use_cloud_ai=False
+    )
 
     bot.send_message(
         message.chat.id,
@@ -545,6 +589,7 @@ def handle_group_message(message: telebot.types.Message):
     if cmd not in (
         "/admin", "/mod_status", "/mod_settings",
         "/banword", "/unbanword", "/banwords",
+        "/allowword", "/unallowword", "/allowwords",
         "/mod_logs", "/unmute", "/test_mod",
     ):
         return
@@ -564,6 +609,12 @@ def handle_group_message(message: telebot.types.Message):
         _handle_unbanword(message)
     elif cmd == "/banwords":
         _handle_banwords_list(message.chat.id)
+    elif cmd == "/allowword":
+        _handle_allowword(message)
+    elif cmd == "/unallowword":
+        _handle_unallowword(message)
+    elif cmd == "/allowwords":
+        _handle_allowwords_list(message.chat.id)
     elif cmd == "/mod_logs":
         _handle_mod_logs(message.chat.id)
     elif cmd == "/unmute":
@@ -711,6 +762,30 @@ def cmd_banwords(message: telebot.types.Message):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
     _handle_banwords_list(message.chat.id)
+
+
+@bot.message_handler(chat_types=["private"], commands=["allowword"])
+def cmd_allowword(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_allowword(message)
+
+
+@bot.message_handler(chat_types=["private"], commands=["unallowword"])
+def cmd_unallowword(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_unallowword(message)
+
+
+@bot.message_handler(chat_types=["private"], commands=["allowwords"])
+def cmd_allowwords(message: telebot.types.Message):
+    if not security.is_admin(message.from_user.id):
+        bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    _handle_allowwords_list(message.chat.id)
 
 
 @bot.message_handler(chat_types=["private"], commands=["mod_logs"])
