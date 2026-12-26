@@ -132,14 +132,10 @@ _USER_BOT_COMMANDS = [
 ]
 
 _ADMIN_BOT_COMMANDS = _USER_BOT_COMMANDS + [
-    ("admin", "👨‍💼 Admin ထိန်းချုပ်ခန်းမ"),
-    ("stats", "📑 လှူဒါန်းမှု စာရင်း"),
-    ("accounts", "💳 ငွေလွှဲအကောင့်များ"),
+    ("admin", "👨‍💼 Admin / Finance ထိန်းချုပ်ခန်းမ"),
     ("broadcast", "📢 Broadcast ပို့မည်"),
-    ("refresh", "⚡ Accounts/Commands ချက်ချင်း Refresh"),
-    ("mod_status", "📂 Group / Channel များ"),
-    ("mod_logs", "📜 စည်းကမ်းမှတ်တမ်း"),
-    ("unmute", "🔊 Mute ဖြုတ်ပေးမည်"),
+    ("refresh", "⚡ Cache ချက်ချင်း Refresh"),
+    ("unmute", "🔊 Group Mute ဖြုတ်ပေးမည်"),
 ]
 
 
@@ -538,12 +534,11 @@ def _build_admin_home_view(viewer_user_id: int | None = None) -> tuple[str, tele
 
     pending_cnt = len(sheets.get_pending_donations()) if can_fin else 0
     reports_cnt = len(sheets.get_safety_reports(status_filter="Pending")) if can_grp else 0
-    month_label = sheets.month_tab_name()
 
     role_line = {
-        "Super Admin": "👑 <b>Super Admin</b> (ငွေစာရင်း + Group/Channel အားလုံး)",
-        "Finance": "💳 <b>Finance Officer</b> (ငွေလွှဲစိစစ်ခြင်း & စာရင်းပိုင်းသီးသန့်)",
-        "Admin": "🛡️ <b>Group/Channel Admin</b> (အုပ်စု & လုံခြုံရေး စီမံခန့်ခွဲမှုသီးသန့်)",
+        "Super Admin": "👑 <b>Super Admin</b> (အားလုံး စီမံခန့်ခွဲနိုင်)",
+        "Finance": "💳 <b>Finance Officer</b> (အလှူစိစစ်အတည်ပြုခြင်း သီးသန့်)",
+        "Admin": "🛡️ <b>Group/Channel Admin</b> (အုပ်စု & သတင်းပို့ချက် စီမံခြင်း သီးသန့်)",
     }.get(role, html.escape(role))
 
     lines = [
@@ -553,10 +548,9 @@ def _build_admin_home_view(viewer_user_id: int | None = None) -> tuple[str, tele
     ]
     if can_fin:
         lines.append(f"⏳ စိစစ်အတည်ပြုရန် အလှူ - <b>{pending_cnt}</b> ခု")
-        lines.append(f"📆 လက်ရှိလ Google Sheet - <code>{html.escape(month_label)}</code>")
     if can_grp:
-        lines.append(f"🚨 စစ်ဆေးရန် သတင်းပို့ချက် - <b>{reports_cnt}</b> ခု")
-    lines.append("\nအသုံးပြုလိုသော လုပ်ဆောင်ချက်ကို ခလုတ်နှိပ်၍ ရွေးချယ်ပေးပါ 👇")
+        lines.append(f"🚨 ဆုံးဖြတ်ရန် သတင်းပို့ချက် - <b>{reports_cnt}</b> ခု")
+    lines.append("\n_(စာရင်းဇယား၊ ငွေလွှဲအကောင့်နှင့် Logs များကို Google Sheets တွင် တိုက်ရိုက်ကြည့်ရှုနိုင်ပါသည်)_")
     text = "\n".join(lines)
 
     kb = telebot.types.InlineKeyboardMarkup(row_width=2)
@@ -571,7 +565,7 @@ def _build_admin_home_view(viewer_user_id: int | None = None) -> tuple[str, tele
     if can_grp:
         top_btns.append(
             telebot.types.InlineKeyboardButton(
-                f"🚨 သတင်းပို့ချက်များ ({reports_cnt})",
+                f"🚨 သတင်းပို့ချက် ({reports_cnt})",
                 callback_data="adm_reports:0",
             )
         )
@@ -580,36 +574,30 @@ def _build_admin_home_view(viewer_user_id: int | None = None) -> tuple[str, tele
 
     kb.add(
         _make_webapp_button(
-            "📱 Admin WebApp (Zoom + 1-Tap Approve)" if can_fin else "📱 Safety Reports WebApp",
+            "📱 Finance WebApp (Zoom + Approve)"
+            if (can_fin and not can_grp)
+            else ("📱 Reports WebApp" if (can_grp and not can_fin) else "📱 Admin WebApp (Approve & Reports)"),
             mode="admin",
         ),
     )
 
-    if can_fin:
+    if is_super:
         kb.add(
-            telebot.types.InlineKeyboardButton("📑 စာရင်းအင်း", callback_data="adm_stats"),
-            telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
+            telebot.types.InlineKeyboardButton("👥 အရာရှိများ ထည့်/စီမံ", callback_data="adm_officers"),
         )
+
     if can_grp:
         kb.add(
             telebot.types.InlineKeyboardButton("📢 Broadcast ပို့မည်", callback_data="adm_broadcast"),
-            telebot.types.InlineKeyboardButton("📜 စည်းကမ်းမှတ်တမ်း", callback_data="adm_logs"),
+            telebot.types.InlineKeyboardButton("➕ Group/Channel ထည့်", callback_data="adm_add_chat"),
         )
         kb.add(
             telebot.types.InlineKeyboardButton("📂 Group / Channel များ", callback_data="mod_chats"),
-            telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
+            telebot.types.InlineKeyboardButton("⚡ Refresh (ms)", callback_data="adm_refresh"),
         )
-    if is_super:
-        kb.add(
-            telebot.types.InlineKeyboardButton("👥 အရာရှိများ (Add Admin/Finance)", callback_data="adm_officers"),
-            telebot.types.InlineKeyboardButton("🗂️ Admin မှတ်တမ်း", callback_data="adm_admin_logs"),
-        )
-    if can_fin:
-        kb.add(
-            telebot.types.InlineKeyboardButton(f"🏆 {sheets.annual_tab_name()}", callback_data="adm_annual"),
-            telebot.types.InlineKeyboardButton("📆 Sheets & Charts Sync", callback_data="adm_sync_month"),
-        )
-    kb.add(telebot.types.InlineKeyboardButton("⚡ Refresh (ms)", callback_data="adm_refresh"))
+    else:
+        kb.add(telebot.types.InlineKeyboardButton("⚡ Refresh (ms)", callback_data="adm_refresh"))
+
     return text, kb
 
 

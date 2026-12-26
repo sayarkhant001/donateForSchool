@@ -98,23 +98,15 @@ _(Group/Channel အသစ် ထည့်လိုက်သည်နှင့်
 
 ---
 
-## ၇။ Admin ခလုတ်မီနူး (မြန်မာဘာသာ)
+## ၇။ Admin ခလုတ်မီနူး (မြန်မာဘာသာ — Telegram Bot ထဲတွင် မရှိမဖြစ် လိုအပ်သည်များသာ)
 
-Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အောက်ရှိ **👨‍💼 Admin ထိန်းချုပ်ခန်းမ** Inline ခလုတ်ကို နှိပ်၍ဖြစ်စေ ဖွင့်နိုင်သည် -
+Google Sheets ထဲတွင် တိုက်ရိုက်ကြည့်ရှုနိုင်ပြီးသား ဖြစ်သော စာရင်းအင်း/ငွေလွှဲအကောင့်/Logs/Annual Sheet ခလုတ်များကို Telegram Bot ထဲမှ ရှင်းလင်းဖယ်ရှားထားပြီး Bot မှသာ ဆောင်ရွက်ရမည့် Action ခလုတ်များကိုသာ အဆင့်အလိုက် ပြသပေးထားပါသည် -
 
-- **⏳ စိစစ်ရန် အလှူများ** — Pending ဖြစ်နေသော လှူဒါန်းမှုများ၏ Screenshot၊ TX ID နှင့် ပမာဏကို ကြည့်ရှုပြီး **✅ အတည်ပြုမည်** / **✏️ ပမာဏပြင် + အတည်ပြု** / **❌ ငြင်းပယ်မည်** (အတည်ပြုပြီးသည်နှင့် ကျောင်းသားထံ လက်မှတ် အလိုအလျောက် ပို့ပေးသည်)
-- **📑 စာရင်းအင်း** — ယနေ့နှင့် ဤလ (MMT) အတည်ပြုပြီး လှူဒါန်းငွေ စာရင်း (🟦 KBZPay / 🟨 WavePay / 🔷 NUGPay အကောင့်တစ်ခုချင်း + Provider Subtotal + Final Total) + Pending စာရင်း
-- **🗂️ Admin မှတ်တမ်း** — Admin များ၏ အတည်ပြုခြင်း၊ ငြင်းပယ်ခြင်း၊ Broadcast နှင့် System Sync လုပ်ဆောင်ချက် Audit Logs (Google Sheets `Admin Logs` Tab)
-- **💳 ငွေလွှဲအကောင့်များ** — တန်းအလိုက် KBZ/Wave/NUG အကောင့်များ
-- **📢 Broadcast ပို့မည်** — အုပ်စုအလိုက် စာသား/မီဒီယာ Broadcast ပို့မည်
-- **📂 Group / Channel များ** — စာရင်းသွင်းထားသော Chat များ၏ Category ပြောင်းမည် / စာရင်းမှ ဖယ်မည်
-- **➕ Group / Channel ထည့်မည်** — 1-Tap ဖြင့် Group/Channel ထဲ ထည့်မည်
-- **📜 စည်းကမ်းမှတ်တမ်း** — နောက်ဆုံး ဖျက်သိမ်း/Mute မှတ်တမ်း ၁၀ ခု
-- **📆 Sheets & Charts Sync** — Google Sheet Tab အားလုံးကို Theme၊ Formula နှင့် Graph/Chart များဖြင့် Sync စစ်ဆေးရန်
-- **⚡ Refresh (ms)** — Google Sheets ထဲမှ ငွေလွှဲအကောင့်များ (`Payment Accounts`)၊ Settings နှင့် Telegram Command Menu များ (`/start`, `/donate`, `/accounts`, `/refresh` စသည်) ကို Milliseconds အတွင်း ချက်ချင်း Refresh လုပ်ရန် (`/refresh` command ဖြင့်လည်း ခေါ်နိုင်သည်)
-- _(Bot ထဲတွင် Payment Method ရွေးချယ်ချိန်၊ `/accounts` ကြည့်ရှုချိန်နှင့် KBZPay/WavePay/NUGPay ရွေးချယ်ချိန်တိုင်း Real Brand Logo များကို တိုက်ရိုက်ပြသပေးပါသည်)_
-- **🏆 YYYY Annual** — နှစ်ချုပ် Annual Report Sheet နှင့် Charts ၃ ခု ကြည့်ရှု/Sync လုပ်ရန်
-- _(Group ထဲတွင် Mute ဖြုတ်လိုပါက User ၏ စာကို Reply ပြန်၍ `/unmute` ပို့နိုင်သည်)_
+- **⏳ စိစစ်ရန် (Pending Donations) & 📱 WebApp:** Finance / Super Admin များမှ Screenshot၊ TX ID၊ ပမာဏ၊ အချိန် စစ်ဆေး၍ **✅ အတည်ပြု / ✏️ ပမာဏပြင် / ❌ ငြင်းပယ်** ရန်
+- **🚨 သတင်းပို့ချက် (Safety Reports):** Group Admin / Super Admin များမှ Flagged Media များကို Group ထဲမှ ဖျက်ရန် (Approve Delete) သို့မဟုတ် Dismiss ဆုံးဖြတ်ရန်
+- **👥 အရာရှိများ ထည့်/စီမံ:** Super Admin မှ `Finance` / `Admin` / `Super Admin` အရာရှိအသစ် ထည့်သွင်း/ဖယ်ရှားရန်
+- **📢 Broadcast · ➕ Group/Channel ထည့် · 📂 Group/Channel များ:** Telegram အုပ်စု စီမံခန့်ခွဲမှုနှင့် Broadcast ပေးပို့ရန်
+- **⚡ Refresh (ms):** Google Sheets ပြင်ဆင်ချက်များကို Cache ချက်ချင်း Reload လုပ်ရန်
 
 ---
 

@@ -2308,28 +2308,37 @@ class TestEnterpriseUpgrades(unittest.TestCase):
         self.assertIn(super_uid, grp_recips)
         self.assertNotIn(fin_uid, grp_recips)
 
-        # Finance home shows Payments ONLY; Group Admin home shows Groups ONLY; Super Admin sees Officers!
+        # Streamlined Bot Menus: ONLY necessary TG actions (no Sheet-duplicate Stats/Accounts/Logs/Annual/Sync buttons!)
+        sheet_redundant = {"adm_stats", "adm_accounts", "adm_logs", "adm_admin_logs", "adm_annual", "adm_sync_month"}
+
+        # Finance home shows Approve Donations + WebApp + Refresh ONLY
         fin_txt, fin_kb = app._build_admin_home_view(fin_uid)
         fin_cbs = {b.callback_data for row in fin_kb.keyboard for b in row if getattr(b, "callback_data", None)}
         self.assertIn("adm_pending:0", fin_cbs)
-        self.assertIn("adm_accounts", fin_cbs)
+        self.assertIn("adm_refresh", fin_cbs)
+        self.assertFalse(fin_cbs & sheet_redundant, fin_cbs & sheet_redundant)
         self.assertNotIn("mod_chats", fin_cbs)
         self.assertNotIn("adm_reports:0", fin_cbs)
         self.assertNotIn("adm_officers", fin_cbs)
 
+        # Group Admin home shows Safety Reports + Groups/Broadcast + Refresh ONLY
         grp_txt, grp_kb = app._build_admin_home_view(grp_uid)
         grp_cbs = {b.callback_data for row in grp_kb.keyboard for b in row if getattr(b, "callback_data", None)}
         self.assertIn("mod_chats", grp_cbs)
         self.assertIn("adm_reports:0", grp_cbs)
+        self.assertIn("adm_broadcast", grp_cbs)
+        self.assertFalse(grp_cbs & sheet_redundant, grp_cbs & sheet_redundant)
         self.assertNotIn("adm_pending:0", grp_cbs)
-        self.assertNotIn("adm_accounts", grp_cbs)
         self.assertNotIn("adm_officers", grp_cbs)
 
+        # Super Admin sees Approve Donations + Safety Reports + Add Officers + Groups/Broadcast + Refresh ONLY
         _, sa_kb = app._build_admin_home_view(super_uid)
         sa_cbs = {b.callback_data for row in sa_kb.keyboard for b in row if getattr(b, "callback_data", None)}
         self.assertIn("adm_pending:0", sa_cbs)
+        self.assertIn("adm_reports:0", sa_cbs)
         self.assertIn("mod_chats", sa_cbs)
         self.assertIn("adm_officers", sa_cbs)
+        self.assertFalse(sa_cbs & sheet_redundant, sa_cbs & sheet_redundant)
 
         # Mini App bootstrap & action RBAC
         sheets.append_donation("G10R01", "Grade 10", "KBZPay", "20000", "20000", "2026-12-26 10:00", "0900", "09123456789", "TXR01", "https://drive.google.com/file/d/rbacid000001/view", "stu", 888900)
