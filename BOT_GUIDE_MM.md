@@ -123,7 +123,10 @@ Google Sheets ထဲတွင် တိုက်ရိုက်ကြည့်�
 4. **နှစ်စဉ် Annual Report Sheet (`YYYY Annual`, ဥပမာ `2026 Annual`):**
    - **နှစ်စဉ် December 30 ကျော်တိုင်း (Dec 31 00:00 MMT မှစ၍) အလိုအလျောက် ဖန်တီးပေးသည်!**
    - Real KBZPay / WavePay / NUGPay Logo များ၊ ၁၂ လစာ (`January–December`) Breakdown ဇယား၊ တန်းအလိုက် (`Class/Grade`) ဇယားနှင့် **Chart ၃ ခု** (Payment Method Share Donut Chart, 12-Month Stacked Column Chart, Class/Grade Bar Chart) ပါဝင်သည်။
-5. **`Payment Accounts` / `Users` / `Monitored Chats` / `Moderation Logs` / `Settings`:** Dashboard Banner + KPI Summary Formula များ + Gridlines ပိတ်ထားသော Clean Card Design + Charts များဖြင့် စနစ်တကျ အလှဆင်ထားသည်။
+5. **`Students` & `Certificate Records` (အသစ်):**
+   - **`Students`:** `Student ID`, `Class`, `Telegram User ID`, `Full Name`, `Confirmed Donations`, `Pending Count`, `Total Confirmed (Ks)`, `Certificates Issued`, `Last Donation At`, `Latest TX ID` တို့ကို အလိုအလျောက် စုစည်းဖော်ပြပေးသည်။
+   - **`Certificate Records`:** Admin အတည်ပြု ထုတ်ပေးခြင်းနှင့် ကျောင်းသားပြန်လည်ထုတ်ယူခြင်းအားလုံး (`Certificate ID`, `Issued At`, `Student ID`, `Recipient Name`, `Confirmed Amount`, `TX ID`, `Verify Signature`, `Verify URL`) ကို အပြည့်အစုံ မှတ်တမ်းတင်ထားသည်။
+6. **`Payment Accounts` / `Users` / `Monitored Chats` / `Moderation Logs` / `Settings`:** Dashboard Banner + KPI Summary Formula များ + Gridlines ပိတ်ထားသော Clean Card Design + Charts များဖြင့် စနစ်တကျ အလှဆင်ထားသည်။
 
 ---
 

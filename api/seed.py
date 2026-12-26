@@ -11,7 +11,7 @@ Access:
 import json
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
-from lib import sheets
+from lib import messages as MSG, sheets
 
 CLASSES = [
     "Grade 6", "Grade 7", "Grade 8",
@@ -29,10 +29,8 @@ ACCOUNTS_HEADER = [
 SETTINGS_HEADER = ["Key", "Value"]
 
 SETTINGS = [
-    ["welcome_message",
-     "မင်္ဂလာပါ 🙏✨\n🏫 ကျောင်းထောက်ပံ့ရေး Bot မှ နွေးထွေးစွာ ကြိုဆိုပါသည်။\n\nကျောင်းသား/ကျောင်းသူများ၏ ပညာသင်ကြားရေးအတွက် စေတနာအလျောက် လှူဒါန်းငွေများကို လွယ်ကူစွာ ပေးပို့လှူဒါန်းနိုင်ပါသည်။\n\nစတင်လှူဒါန်းလိုပါက အောက်ပါ ခလုတ်လေးကို နှိပ်ပေးပါနော် 👇"],
-    ["thank_you_message",
-     "🙏 စေတနာဖြင့် လှူဒါန်းပေးမှုအတွက် ကျေးဇူးအထူးတင်ရှိပါသည်!\n\n📋 လှူဒါန်းမှု မှတ်တမ်း (စိစစ်ဆဲ / Pending)\n─────────────────────\n🎓 Student ID  : {student_id}\n📚 တန်း       : {class_name}\n💳 ငွေလွှဲနည်း  : {method}\n💰 ပမာဏ       : {amount} Ks\n👤 အကောင့်    : {account_name}\n🔢 TX ID       : {transaction_id}\n🕐 ရက်/အချိန်   : {date_time}\n─────────────────────\n⏳ Admin မှ Transaction နှင့် ပမာဏကို စစ်ဆေးအတည်ပြုပေးနေပါသည်။\nအတည်ပြုပြီးသည်နှင့် ဂုဏ်ပြုလက်မှတ် (Certificate) ကို ဤ Bot မှတဆင့် အလိုအလျောက် ပေးပို့ပေးပါမည် 🎓✨"],
+    ["welcome_message", MSG.DEFAULT_WELCOME],
+    ["thank_you_message", MSG.DEFAULT_THANK_YOU],
 ]
 
 

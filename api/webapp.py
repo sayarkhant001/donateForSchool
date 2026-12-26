@@ -221,6 +221,20 @@ def build_bootstrap_payload(auth: dict, base_url: str = "") -> dict:
             "verify_url": verify_url,
         })
 
+    my_certificates = []
+    for cr in sheets.get_certificates_by_user(user_id):
+        my_certificates.append({
+            "certificate_id": str(cr.get("Certificate ID", "") or ""),
+            "issued_at": str(cr.get("Issued At", "") or ""),
+            "student_id": str(cr.get("Student ID", "") or ""),
+            "class_name": str(cr.get("Class", "") or ""),
+            "recipient_name": str(cr.get("Recipient Name", "") or ""),
+            "amount_ks": _safe_int(cr.get("Confirmed Amount (Ks)", 0)),
+            "transaction_id": str(cr.get("Transaction ID", "") or ""),
+            "issuance_type": str(cr.get("Issuance Type", "") or ""),
+            "verify_url": str(cr.get("Verify URL", "") or ""),
+        })
+
     pending_donations = []
     safety_reports = []
     if can_finance:
@@ -285,8 +299,10 @@ def build_bootstrap_payload(auth: dict, base_url: str = "") -> dict:
         "my_summary": {
             "confirmed_total_ks": my_confirmed_total,
             "donations_count": len(my_donations),
+            "certificates_count": len(my_certificates),
         },
         "my_donations": my_donations,
+        "my_certificates": my_certificates,
         "pending_donations": pending_donations,
         "safety_reports": safety_reports,
     }
@@ -535,14 +551,16 @@ def render_webapp_html(initial_mode: str = "") -> str:
   </div>
 
   <div class="tabs" id="tabs-bar">
-    <button class="tab-btn active" data-tab="progress">📊 Fundraising Progress</button>
-    <button class="tab-btn" data-tab="history">🎓 My Donations</button>
+    <button class="tab-btn active" data-tab="progress">📈 Monthly Progress</button>
+    <button class="tab-btn" data-tab="history">💰 My Donations</button>
+    <button class="tab-btn" data-tab="certs">🏅 Certificate Records</button>
     <button class="tab-btn" data-tab="admin-pending" id="tab-admin-pending" style="display:none">⏳ Approve Queue</button>
     <button class="tab-btn" data-tab="admin-reports" id="tab-admin-reports" style="display:none">🚨 Safety Reports</button>
   </div>
 
   <div id="view-progress"></div>
   <div id="view-history" style="display:none"></div>
+  <div id="view-certs" style="display:none"></div>
   <div id="view-admin-pending" style="display:none"></div>
   <div id="view-admin-reports" style="display:none"></div>
 </div>
@@ -581,7 +599,7 @@ function showToast(msg) {{
 
 function switchTab(name) {{
   document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-  ["progress", "history", "admin-pending", "admin-reports"].forEach(v => {{
+  ["progress", "history", "certs", "admin-pending", "admin-reports"].forEach(v => {{
     document.getElementById("view-" + v).style.display = (v === name) ? "block" : "none";
   }});
 }}
@@ -700,6 +718,38 @@ function renderHistory(rows, summary) {{
           🔢 TX: <code>${{esc(r.transaction_id || "-")}}</code> • 🕐 ${{esc(r.submitted_at)}}
         </div>
         ${{r.verify_url ? `<div class="ctrl-row"><a class="btn btn-ok" target="_blank" href="${{esc(r.verify_url)}}">🔍 QR Certificate Verify</a></div>` : ""}}
+      </div>`;
+  }}
+  el.innerHTML = html;
+}}
+
+function renderCertificates(certs, summary) {{
+  const el = document.getElementById("view-certs");
+  let html = `
+    <div class="card">
+      <div class="card-title">
+        <span>🏅 My Issued Certificate Records</span>
+        <b>${{(summary && summary.certificates_count) || certs.length}}</b>
+      </div>
+      <p style="font-size:12px;color:var(--muted)">
+        Official QR-verified donation certificates recorded after Finance/Admin approval.
+      </p>
+    </div>`;
+  if (!certs || !certs.length) {{
+    html += `<div class="card"><p style="color:var(--muted);font-size:13px">ဂုဏ်ပြုလက်မှတ် မှတ်တမ်း မရှိသေးပါ။ လှူဒါန်းမှု အတည်ပြုပြီးသည်နှင့် Bot မှ အလိုအလျောက် ပေးပို့ပေးပါမည် 🎓</p></div>`;
+  }}
+  for (const c of (certs || [])) {{
+    html += `
+      <div class="item-row">
+        <div class="card-title" style="margin-bottom:6px">
+          <span>🏅 ${{esc(c.certificate_id)}} — ${{esc(c.recipient_name)}}</span>
+          <span class="badge b-Confirmed">${{fmtKs(c.amount_ks)}}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted)">
+          🎓 ${{esc(c.student_id)}} (${{esc(c.class_name)}}) • 🔢 TX: <code>${{esc(c.transaction_id || "-")}}</code><br/>
+          📋 ${{esc(c.issuance_type)}} • 🕐 ${{esc(c.issued_at)}}
+        </div>
+        ${{c.verify_url ? `<div class="ctrl-row"><a class="btn btn-ok" target="_blank" href="${{esc(c.verify_url)}}">🔍 Verify Certificate QR</a></div>` : ""}}
       </div>`;
   }}
   el.innerHTML = html;
@@ -827,6 +877,7 @@ async function bootstrap(allowSwitch = true) {{
 
   renderProgress(data.progress);
   renderHistory(data.my_donations, data.my_summary);
+  renderCertificates(data.my_certificates || [], data.my_summary);
 
   const pb = document.getElementById("tab-admin-pending");
   const rb = document.getElementById("tab-admin-reports");

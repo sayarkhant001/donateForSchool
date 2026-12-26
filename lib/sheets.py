@@ -59,6 +59,8 @@ _MOD_LOGS_SHEET = "Moderation Logs"
 _ADMIN_LOGS_SHEET = "Admin Logs"
 _SAFETY_REPORTS_SHEET = "Safety Reports"
 _RECEIPT_HASHES_SHEET = "Receipt Hashes"
+_STUDENTS_SHEET = "Students"
+_CERTIFICATES_SHEET = "Certificate Records"
 
 _SETTINGS_TTL = 0.25
 _MOD_SETTINGS_TTL = 0.5
@@ -177,6 +179,33 @@ _RECEIPT_HASHES_HEADERS = [
     "Center dHash",
     "Editor Flags",
     "Telegram User ID",
+]
+_STUDENTS_HEADERS = [
+    "Student ID",
+    "Class",
+    "Telegram User ID",
+    "Full Name",
+    "Username",
+    "Confirmed Donations",
+    "Pending Count",
+    "Total Confirmed (Ks)",
+    "Certificates Issued",
+    "Last Donation At",
+    "Latest TX ID",
+]
+_CERTIFICATES_HEADERS = [
+    "Certificate ID",
+    "Issued At",
+    "Student ID",
+    "Class",
+    "Recipient Name",
+    "Confirmed Amount (Ks)",
+    "Transaction ID",
+    "Telegram User ID",
+    "Issuance Type",
+    "Issued By",
+    "Verify Signature",
+    "Verify URL",
 ]
 
 CHAT_CATEGORIES = ("Primary", "Middle", "High", "Schoolwide", "Teachers", "Homework")
@@ -386,6 +415,8 @@ def setup_sheets() -> dict:
         (_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS),
         (_SAFETY_REPORTS_SHEET, _SAFETY_REPORTS_HEADERS),
         (_RECEIPT_HASHES_SHEET, _RECEIPT_HASHES_HEADERS),
+        (_STUDENTS_SHEET, _STUDENTS_HEADERS),
+        (_CERTIFICATES_SHEET, _CERTIFICATES_HEADERS),
     ]
     for t_name, t_hdrs in core_tabs:
         _ensure_tab(t_name, t_hdrs)
@@ -539,6 +570,10 @@ def append_donation(
             sync_month_sheet(ym[0], ym[1])
         else:
             ensure_current_month_sheet()
+        try:
+            sync_students_sheet()
+        except Exception:
+            pass
         return True
     except Exception as e:
         print(f"[sheets] append_donation failed: {e}")
@@ -678,6 +713,10 @@ def confirm_donation(
             sync_month_sheet(ym[0], ym[1])
         else:
             ensure_current_month_sheet()
+        try:
+            sync_students_sheet()
+        except Exception:
+            pass
         return _row_to_donation_dict(_DONATIONS_HEADERS, row, row_num=row_num)
     except Exception as e:
         print(f"[sheets] confirm_donation({row_num}) failed: {e}")
@@ -719,6 +758,10 @@ def reject_donation(
             sync_month_sheet(ym[0], ym[1])
         else:
             ensure_current_month_sheet()
+        try:
+            sync_students_sheet()
+        except Exception:
+            pass
         return _row_to_donation_dict(_DONATIONS_HEADERS, row, row_num=row_num)
     except Exception as e:
         print(f"[sheets] reject_donation({row_num}) failed: {e}")
@@ -4255,6 +4298,112 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
     )
     decorated.append(_RECEIPT_HASHES_SHEET)
 
+    # 9e. Students Directory & Progress Tab (header row 8, data row 9+)
+    stu_data = _compute_students_rows_from_ss(ss)
+    _write_decorated_tab(
+        ss,
+        _STUDENTS_SHEET,
+        "🎓 Student Profiles & Contribution Summary — Students",
+        [
+            [
+                "🎓 Unique Student IDs",
+                "=COUNTA(A9:A)",
+                "Students",
+                "",
+                "Registered / donating Student IDs",
+            ],
+            [
+                "✅ Students With Confirmed Donations",
+                '=COUNTIF(F9:F, ">0")',
+                "Students",
+                "",
+                "Verified by Finance/Admin",
+            ],
+            [
+                "💰 Total Confirmed Student Support (Ks)",
+                "=SUM(H9:H)",
+                "Ks",
+                "",
+                "Sum across all student accounts",
+            ],
+            [
+                "🏅 Total Certificates Earned",
+                "=SUM(I9:I)",
+                "Certificates",
+                "",
+                "Official QR-verified certificates issued",
+            ],
+        ],
+        _STUDENTS_HEADERS,
+        stu_data,
+        theme=_THEME_TEAL,
+        plain_text_cols=(0, 2, 10),
+        currency_cols=(7,),
+        chart_builders=[
+            lambda sid: _basic_chart_req(
+                sheet_id=sid,
+                title="Student Participation Overview",
+                chart_type="BAR",
+                row_start=3,
+                row_end=5,
+                domain_col=0,
+                series_specs=[(1, {"red": 0.08, "green": 0.45, "blue": 0.42})],
+                anchor_row=0,
+                anchor_col=6,
+                width=380,
+                height=190,
+                header_count=0,
+            )
+        ],
+    )
+    decorated.append(_STUDENTS_SHEET)
+
+    # 9f. Certificate Records Tab (header row 8, data row 9+)
+    ws_cert = _ensure_tab(_CERTIFICATES_SHEET, _CERTIFICATES_HEADERS)
+    cert_recs = _table_records(ws_cert, "Certificate ID", _CERTIFICATES_HEADERS)
+    cert_data = [[str(r.get(h, "")) for h in _CERTIFICATES_HEADERS] for r in cert_recs]
+    _write_decorated_tab(
+        ss,
+        _CERTIFICATES_SHEET,
+        "🏅 Official Issued Certificates Ledger — Certificate Records",
+        [
+            [
+                "🏅 Total Certificates Issued",
+                "=COUNTA(A9:A)",
+                "Certificates",
+                "",
+                "All QR-verified certificates logged",
+            ],
+            [
+                "🤖 Auto-Issued (Admin Approved)",
+                '=COUNTIF(I9:I, "Auto*")',
+                "Issued",
+                "",
+                "Sent upon Finance/Admin confirmation",
+            ],
+            [
+                "🎓 Student Downloads / Custom Name",
+                '=COUNTIF(I9:I, "Student*")',
+                "Downloaded",
+                "",
+                "Re-issued via /certificate button",
+            ],
+            [
+                "💰 Certified Amount Sum (Ks)",
+                "=SUM(F9:F)",
+                "Ks",
+                "",
+                "Total certified contribution value",
+            ],
+        ],
+        _CERTIFICATES_HEADERS,
+        cert_data,
+        theme=_THEME_GOLD_EXEC,
+        plain_text_cols=(0, 2, 6, 7, 10),
+        currency_cols=(5,),
+    )
+    decorated.append(_CERTIFICATES_SHEET)
+
     return {
         "decorated": decorated,
         "synced_months": synced_months,
@@ -6000,3 +6149,218 @@ def save_receipt_hash(
             }
         )
         state.kv_set_json("don:receipt_phashes", lst[-500:], ex=86400)
+
+
+# ─── Students Directory & Certificate Records Ledger ──────────────────────────
+
+
+def _compute_students_rows_from_ss(ss: gspread.Spreadsheet) -> list[list[str]]:
+    """Aggregate unique student profiles across Donations, Certificate Records, and Users."""
+    profiles: dict[str, dict] = {}
+    user_names: dict[str, str] = {}
+
+    try:
+        ws_u = _ensure_tab(_USERS_SHEET, _USERS_HEADERS)
+        for u in _table_records(ws_u, "User ID", _USERS_HEADERS):
+            uid = str(u.get("User ID", "")).strip()
+            uname = str(u.get("Username", "")).strip()
+            if uid:
+                user_names[uid] = uname
+    except Exception:
+        pass
+
+    cert_counts_by_sid: dict[str, int] = {}
+    cert_counts_by_uid: dict[str, int] = {}
+    try:
+        ws_c = _ensure_tab(_CERTIFICATES_SHEET, _CERTIFICATES_HEADERS)
+        for c in _table_records(ws_c, "Certificate ID", _CERTIFICATES_HEADERS):
+            sid = str(c.get("Student ID", "")).strip().upper()
+            uid = str(c.get("Telegram User ID", "")).strip()
+            if sid:
+                cert_counts_by_sid[sid] = cert_counts_by_sid.get(sid, 0) + 1
+            if uid:
+                cert_counts_by_uid[uid] = cert_counts_by_uid.get(uid, 0) + 1
+    except Exception:
+        pass
+
+    try:
+        ws_d = _ensure_tab(_DONATIONS_SHEET, _DONATIONS_HEADERS)
+        for d in _table_records(ws_d, "Submitted At", _DONATIONS_HEADERS):
+            sid = str(d.get("Student ID", "")).strip().upper()
+            uid = str(d.get("Telegram User ID", "")).strip()
+            key = sid or (f"TG-{uid}" if uid else "")
+            if not key:
+                continue
+            prof = profiles.setdefault(
+                key,
+                {
+                    "student_id": sid or key,
+                    "class": "",
+                    "uid": uid,
+                    "full_name": "",
+                    "username": user_names.get(uid, ""),
+                    "confirmed_cnt": 0,
+                    "pending_cnt": 0,
+                    "total_ks": 0,
+                    "certs_cnt": 0,
+                    "last_at": "",
+                    "latest_tx": "",
+                },
+            )
+            if d.get("Class"):
+                prof["class"] = str(d.get("Class", "")).strip()
+            if uid and not prof["uid"]:
+                prof["uid"] = uid
+            sub_by = str(d.get("Submitted By", "")).strip()
+            if sub_by:
+                prof["full_name"] = sub_by
+                if not prof["username"] and uid:
+                    prof["username"] = user_names.get(uid, sub_by)
+
+            st = str(d.get("Status", "Confirmed")).strip().lower()
+            if st == "confirmed":
+                prof["confirmed_cnt"] += 1
+                raw_amt = str(d.get("Confirmed Amount (Ks)", "") or d.get("Entered Amount (Ks)", "0")).replace(",", "")
+                try:
+                    prof["total_ks"] += int(float(raw_amt or "0"))
+                except Exception:
+                    pass
+            elif st == "pending":
+                prof["pending_cnt"] += 1
+
+            sub_at = str(d.get("Submitted At", "")).strip()
+            if sub_at:
+                prof["last_at"] = sub_at
+            tx = str(d.get("Transaction ID", "")).strip()
+            if tx:
+                prof["latest_tx"] = tx
+    except Exception as e:
+        print(f"[sheets] _compute_students_rows_from_ss failed: {e}")
+
+    out: list[list[str]] = []
+    for key in sorted(profiles.keys()):
+        p = profiles[key]
+        sid_key = p["student_id"].upper()
+        c_cnt = cert_counts_by_sid.get(sid_key, 0) or cert_counts_by_uid.get(p["uid"], 0)
+        out.append([
+            p["student_id"],
+            p["class"],
+            p["uid"],
+            p["full_name"] or p["username"],
+            p["username"],
+            str(p["confirmed_cnt"]),
+            str(p["pending_cnt"]),
+            str(p["total_ks"]),
+            str(c_cnt),
+            p["last_at"],
+            p["latest_tx"],
+        ])
+    return out
+
+
+def sync_students_sheet(ss: gspread.Spreadsheet | None = None) -> int:
+    """Refresh Students profile table from Donations & Certificate Records."""
+    try:
+        target_ss = ss or _get_spreadsheet()
+        rows = _compute_students_rows_from_ss(target_ss)
+        _write_decorated_tab(
+            target_ss,
+            _STUDENTS_SHEET,
+            "🎓 Student Profiles & Contribution Summary — Students",
+            [
+                ["🎓 Unique Student IDs", "=COUNTA(A9:A)", "Students", "", "Registered / donating Student IDs"],
+                ["✅ Students With Confirmed Donations", '=COUNTIF(F9:F, ">0")', "Students", "", "Verified by Finance/Admin"],
+                ["💰 Total Confirmed Student Support (Ks)", "=SUM(H9:H)", "Ks", "", "Sum across all student accounts"],
+                ["🏅 Total Certificates Earned", "=SUM(I9:I)", "Certificates", "", "Official QR-verified certificates issued"],
+            ],
+            _STUDENTS_HEADERS,
+            rows,
+            theme=_THEME_TEAL,
+            plain_text_cols=(0, 2, 10),
+            currency_cols=(7,),
+        )
+        return len(rows)
+    except Exception as e:
+        print(f"[sheets] sync_students_sheet failed: {e}")
+        return 0
+
+
+def record_certificate_issue(
+    student_id: str,
+    class_name: str,
+    recipient_name: str,
+    amount: str,
+    tx_id: str,
+    user_id: int | str | None,
+    issuance_type: str = "Auto (Admin Confirmed)",
+    issued_by: str = "",
+) -> str:
+    """Append an issued certificate entry to `Certificate Records` tab and return its Certificate ID."""
+    import uuid
+    from lib import cert
+    now_mmt = _mmt_now()
+    cert_id = f"YFHS-{now_mmt.strftime('%Y%m')}-{uuid.uuid4().hex[:5].upper()}"
+    issued_at = now_mmt.strftime("%Y-%m-%d %I:%M:%S %p MMT")
+    date_txt = cert._format_date("")
+    amt_clean = _clean_int_str(amount)
+    sig = cert.make_cert_signature(student_id, amt_clean, date_txt, tx_id=tx_id or "")
+    verify_url = cert.build_verify_url(
+        student_id=student_id or "-",
+        amount=amt_clean,
+        date_text=date_txt,
+        tx_id=tx_id or "",
+        recipient=recipient_name or student_id or "Valued Donor",
+    )
+
+    try:
+        ws = _ensure_tab(_CERTIFICATES_SHEET, _CERTIFICATES_HEADERS)
+        ws.append_row(
+            [
+                cert_id,
+                issued_at,
+                student_id or "-",
+                class_name or "-",
+                recipient_name or student_id or "Valued Donor",
+                amt_clean or "0",
+                tx_id or "-",
+                str(user_id or ""),
+                issuance_type or "Auto (Admin Confirmed)",
+                issued_by or "System",
+                sig.upper(),
+                verify_url,
+            ],
+            value_input_option="USER_ENTERED",
+        )
+        try:
+            sync_students_sheet()
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"[sheets] record_certificate_issue failed: {e}")
+    return cert_id
+
+
+def get_certificates_by_user(user_id: int) -> list[dict]:
+    """Return issued certificate records belonging to Telegram `user_id` (newest first)."""
+    if not user_id:
+        return []
+    try:
+        ws = _ensure_tab(_CERTIFICATES_SHEET, _CERTIFICATES_HEADERS)
+        recs = _table_records(ws, "Certificate ID", _CERTIFICATES_HEADERS)
+        uid_s = str(user_id).strip()
+        mine = [r for r in recs if str(r.get("Telegram User ID", "")).strip() == uid_s]
+        return mine[::-1]
+    except Exception as e:
+        print(f"[sheets] get_certificates_by_user({user_id}) failed: {e}")
+        return []
+
+
+def get_all_certificate_records(limit: int = 100) -> list[dict]:
+    """Return recent rows from Certificate Records (newest first)."""
+    try:
+        ws = _ensure_tab(_CERTIFICATES_SHEET, _CERTIFICATES_HEADERS)
+        recs = _table_records(ws, "Certificate ID", _CERTIFICATES_HEADERS)
+        return [r for r in recs if str(r.get("Certificate ID", "")).strip()][::-1][:limit]
+    except Exception as e:
+        print(f"[sheets] get_all_certificate_records failed: {e}")
+        return []

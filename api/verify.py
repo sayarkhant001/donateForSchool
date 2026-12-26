@@ -39,6 +39,21 @@ def render_verify_html(params: dict[str, list[str]]) -> tuple[int, str]:
                     break
         except Exception:
             pass
+    if sig_valid:
+        try:
+            ws_c = sheets.get_sheet(sheets._CERTIFICATES_SHEET)
+            c_recs = sheets._table_records(ws_c, "Certificate ID", sheets._CERTIFICATES_HEADERS)
+            for cr in reversed(c_recs):
+                if (
+                    str(cr.get("Verify Signature", "")).strip().lower() == sig.lower()
+                    or (tx and str(cr.get("Transaction ID", "")).strip() == tx)
+                ):
+                    cid = str(cr.get("Certificate ID", "")).strip()
+                    if cid:
+                        sheet_status = f"Verified Official Ledger ({cid})"
+                    break
+        except Exception:
+            pass
 
     badge_bg = "#ecfdf5" if sig_valid else "#fef2f2"
     badge_fg = "#065f46" if sig_valid else "#991b1b"

@@ -260,7 +260,7 @@ def _make_start_keyboard(user_id: int | None = None) -> telebot.types.InlineKeyb
         telebot.types.InlineKeyboardButton(MSG.CERT_BUTTON, callback_data="cert_menu"),
     )
     kb.row(
-        _make_webapp_button("📱 လှူဒါန်းမှု မှတ်တမ်း & Progress (Mini App)"),
+        _make_webapp_button("📱 မှတ်တမ်း · လက်မှတ် · Progress"),
     )
     if user_id is not None and security.is_admin(user_id):
         kb.row(
@@ -291,7 +291,12 @@ def _send_welcome(bot_inst: telebot.TeleBot, chat_id: int, user_id: int, usernam
         "မင်္ဂလာပါ 🙏✨",
         reply_markup=telebot.types.ReplyKeyboardRemove(),
     )
-    bot_inst.send_message(chat_id, welcome, reply_markup=_make_start_keyboard(user_id))
+    bot_inst.send_message(
+        chat_id,
+        welcome,
+        parse_mode="HTML",
+        reply_markup=_make_start_keyboard(user_id),
+    )
     state.set_step(user_id, "idle")
 
 
@@ -486,6 +491,16 @@ def _send_certificate_for_user(
         safe_id = re.sub(r"[^A-Za-z0-9_-]", "", student_id) or str(user.id)
         doc_buf.name = f"Certificate_{safe_id}.pdf"
         bot.send_document(chat_id, doc_buf, caption=MSG.CERTIFICATE_CAPTION)
+        sheets.record_certificate_issue(
+            student_id=student_id,
+            class_name=str(donation.get("Class", "") or ""),
+            recipient_name=name,
+            amount=amount,
+            tx_id=str(donation.get("Transaction ID", "") or "").strip(),
+            user_id=user.id,
+            issuance_type="Student Download (Custom Name)" if custom_name else "Student Download",
+            issued_by=_display_name(user),
+        )
     except Exception as e:
         print(f"[cert] send certificate failed: {e}")
         _safe_delete(chat_id, wait_msg.message_id)
@@ -867,6 +882,16 @@ def _confirm_and_issue_certificate(
                 custom_kb = telebot.types.InlineKeyboardMarkup()
                 custom_kb.add(telebot.types.InlineKeyboardButton(MSG.CERT_CUSTOM_NAME_BUTTON, callback_data="get_cert_custom"))
                 bot.send_document(student_uid, doc_buf, caption=MSG.CERTIFICATE_CAPTION, reply_markup=custom_kb)
+                sheets.record_certificate_issue(
+                    student_id=student_id,
+                    class_name=class_name,
+                    recipient_name=student_name,
+                    amount=conf_amt,
+                    tx_id=tx_id,
+                    user_id=student_uid,
+                    issuance_type="Auto (Admin Confirmed)",
+                    issued_by=admin_label,
+                )
                 cert_status_line = "✅ ကျောင်းသားထံ PDF ဂုဏ်ပြုလက်မှတ် ပေးပို့ပြီးပါပြီ။"
             else:
                 cert_status_line = "⚠️ အတည်ပြုစာ ပို့ပြီးသော်လည်း PDF ထုတ်လုပ်မှု မအောင်မြင်ပါ။"

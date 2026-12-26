@@ -2378,6 +2378,64 @@ class TestEnterpriseUpgrades(unittest.TestCase):
         self.assertIsNone(security.get_admin_role(grp_uid))
         self.assertFalse(security.can_manage_groups(grp_uid))
 
+    def test_students_tab_certificate_records_and_polite_welcome(self):
+        from lib import messages as MSG, sheets, state
+        from api import index as app, verify as verify_mod, webapp as webapp_mod
+
+        # 1. Polite detailed Burmese welcome includes school name, monthly explanation, steps & no barred chart emoji
+        self.assertIn("Yesagyo Federal High School (Online)", MSG.DEFAULT_WELCOME)
+        self.assertIn("လစဉ်", MSG.DEFAULT_WELCOME)
+        self.assertIn("စတင်လှူဒါန်းမည်", MSG.DEFAULT_WELCOME)
+        self.assertNotIn("📊", MSG.DEFAULT_WELCOME)
+
+        # Ensure _send_welcome sends with parse_mode='HTML' and inline student buttons
+        fake_bot = MagicMock()
+        app.bot = fake_bot
+        stu_uid = 888444
+        app._send_welcome(fake_bot, stu_uid, stu_uid, "mg_kyaw")
+        self.assertEqual(fake_bot.send_message.call_args_list[-1][1].get("parse_mode"), "HTML")
+
+        # 2. Donate, confirm via admin, and re-download custom cert -> updates BOTH Students & Certificate Records tabs
+        sheets.append_donation(
+            "G10S99", "Grade 10", "KBZPay", "60000", "60000",
+            "2026-12-26 11:00:00 AM MMT", "0900", "09123456789", "TXCERT01",
+            "https://drive.google.com/file/d/stucert123456/view", "Mg Kyaw", stu_uid,
+        )
+        ok, _ = app._confirm_and_issue_certificate(_make_user(999001, "Super", "Admin", "sa"), 2)
+        self.assertTrue(ok)
+        app._send_certificate_for_user(stu_uid, _make_user(stu_uid, "Mg", "Kyaw", "mg_kyaw"), custom_name="Kyaw Zin Htet")
+
+        certs = sheets.get_certificates_by_user(stu_uid)
+        self.assertEqual(len(certs), 2)
+        self.assertEqual(certs[0]["Recipient Name"], "Kyaw Zin Htet")
+        self.assertEqual(certs[1]["Issuance Type"], "Auto (Admin Confirmed)")
+
+        # Students sheet aggregates Student ID, Total Confirmed, and Certificates Issued cleanly
+        stu_recs = sheets._table_records(sheets.get_sheet("Students"), "Student ID", sheets._STUDENTS_HEADERS)
+        g10_row = next((r for r in stu_recs if r.get("Student ID") == "G10S99"), None)
+        self.assertIsNotNone(g10_row)
+        self.assertEqual(g10_row["Total Confirmed (Ks)"], "60000")
+        self.assertEqual(g10_row["Certificates Issued"], "2")
+
+        # Mini App bootstrap returns my_certificates & student Certificate Records HTML tab
+        boot = webapp_mod.build_bootstrap_payload({"user_id": stu_uid, "user": {"first_name": "Mg Kyaw"}})
+        self.assertEqual(boot["my_summary"]["certificates_count"], 2)
+        self.assertEqual(len(boot["my_certificates"]), 2)
+        self.assertIn("Certificate Records", webapp_mod.render_webapp_html())
+
+        # QR Verification portal recognizes recorded Certificate ID
+        latest_url = certs[0]["Verify URL"].replace("https://donate-for-school.vercel.app", "")
+        from urllib.parse import parse_qs, urlparse
+        qs = parse_qs(urlparse(latest_url).query)
+        st, html_body = verify_mod.render_verify_html(qs)
+        self.assertEqual(st, 200)
+        self.assertIn(certs[0]["Certificate ID"], html_body)
+
+        # setup_sheets decorates both new tabs cleanly
+        setup_res = sheets.setup_sheets()
+        self.assertIn("Students", setup_res["decorated"])
+        self.assertIn("Certificate Records", setup_res["decorated"])
+
 
 if __name__ == "__main__":
     unittest.main()
