@@ -1624,36 +1624,82 @@ def _compute_monthly_summary_from_records(
 
 
 _THEME_EMERALD = {
-    "banner_bg": {"red": 0.06, "green": 0.24, "blue": 0.18},
-    "subhdr_bg": {"red": 0.85, "green": 0.94, "blue": 0.89},
-    "kpi_bg": {"red": 0.92, "green": 0.98, "blue": 0.94},
-    "tblhdr_bg": {"red": 0.12, "green": 0.29, "blue": 0.42},
-    "tab_color": {"red": 0.14, "green": 0.52, "blue": 0.36},
+    "banner_bg": {"red": 0.114, "green": 0.369, "blue": 0.286},
+    "subhdr_bg": {"red": 0.867, "green": 0.957, "blue": 0.910},
+    "kpi_bg": {"red": 0.937, "green": 0.984, "blue": 0.957},
+    "tblhdr_bg": {"red": 0.169, "green": 0.420, "blue": 0.345},
+    "zebra_bg": {"red": 0.969, "green": 0.988, "blue": 0.980},
+    "tab_color": {"red": 0.220, "green": 0.718, "blue": 0.510},
 }
 
 _THEME_TEAL = {
-    "banner_bg": {"red": 0.07, "green": 0.28, "blue": 0.36},
-    "subhdr_bg": {"red": 0.84, "green": 0.93, "blue": 0.96},
-    "kpi_bg": {"red": 0.93, "green": 0.97, "blue": 0.99},
-    "tblhdr_bg": {"red": 0.11, "green": 0.32, "blue": 0.47},
-    "tab_color": {"red": 0.12, "green": 0.50, "blue": 0.60},
+    "banner_bg": {"red": 0.114, "green": 0.345, "blue": 0.478},
+    "subhdr_bg": {"red": 0.863, "green": 0.941, "blue": 0.980},
+    "kpi_bg": {"red": 0.941, "green": 0.973, "blue": 0.996},
+    "tblhdr_bg": {"red": 0.169, "green": 0.427, "blue": 0.569},
+    "zebra_bg": {"red": 0.965, "green": 0.984, "blue": 0.996},
+    "tab_color": {"red": 0.294, "green": 0.702, "blue": 0.902},
 }
 
 _THEME_NAVY = {
-    "banner_bg": {"red": 0.10, "green": 0.17, "blue": 0.31},
-    "subhdr_bg": {"red": 0.86, "green": 0.91, "blue": 0.97},
-    "kpi_bg": {"red": 0.94, "green": 0.96, "blue": 1.0},
-    "tblhdr_bg": {"red": 0.16, "green": 0.28, "blue": 0.48},
-    "tab_color": {"red": 0.20, "green": 0.35, "blue": 0.60},
+    "banner_bg": {"red": 0.204, "green": 0.275, "blue": 0.478},
+    "subhdr_bg": {"red": 0.910, "green": 0.925, "blue": 0.988},
+    "kpi_bg": {"red": 0.957, "green": 0.965, "blue": 0.996},
+    "tblhdr_bg": {"red": 0.267, "green": 0.345, "blue": 0.569},
+    "zebra_bg": {"red": 0.973, "green": 0.976, "blue": 0.996},
+    "tab_color": {"red": 0.490, "green": 0.557, "blue": 0.902},
+}
+
+_THEME_ROSE = {
+    "banner_bg": {"red": 0.451, "green": 0.184, "blue": 0.302},
+    "subhdr_bg": {"red": 0.988, "green": 0.906, "blue": 0.953},
+    "kpi_bg": {"red": 1.0, "green": 0.957, "blue": 0.976},
+    "tblhdr_bg": {"red": 0.561, "green": 0.247, "blue": 0.384},
+    "zebra_bg": {"red": 1.0, "green": 0.973, "blue": 0.984},
+    "tab_color": {"red": 0.933, "green": 0.455, "blue": 0.635},
 }
 
 _THEME_GOLD_EXEC = {
-    "banner_bg": {"red": 0.08, "green": 0.22, "blue": 0.19},
-    "subhdr_bg": {"red": 0.99, "green": 0.95, "blue": 0.80},
-    "kpi_bg": {"red": 0.93, "green": 0.98, "blue": 0.95},
-    "tblhdr_bg": {"red": 0.11, "green": 0.25, "blue": 0.38},
-    "tab_color": {"red": 0.83, "green": 0.63, "blue": 0.09},
+    "banner_bg": {"red": 0.141, "green": 0.329, "blue": 0.263},
+    "subhdr_bg": {"red": 0.996, "green": 0.949, "blue": 0.780},
+    "kpi_bg": {"red": 1.0, "green": 0.984, "blue": 0.922},
+    "tblhdr_bg": {"red": 0.204, "green": 0.412, "blue": 0.345},
+    "zebra_bg": {"red": 1.0, "green": 0.988, "blue": 0.949},
+    "tab_color": {"red": 0.957, "green": 0.722, "blue": 0.227},
 }
+
+
+def _pill_badge_style(raw_val: str) -> tuple[dict, dict] | None:
+    """Return cute pastel (bg_rgb, fg_rgb) badge pairs for roles, chat categories, and statuses."""
+    v = (raw_val or "").strip().lower()
+    if not v:
+        return None
+    if v in ("confirmed", "active", "true", "finance") or v.startswith("auto"):
+        return (
+            {"red": 0.820, "green": 0.980, "blue": 0.898},
+            {"red": 0.024, "green": 0.373, "blue": 0.275},
+        )
+    if v in ("pending", "super admin") or "homework" in v:
+        return (
+            {"red": 0.996, "green": 0.949, "blue": 0.780},
+            {"red": 0.573, "green": 0.251, "blue": 0.055},
+        )
+    if v in ("admin", "primary", "middle", "high") or v.startswith("student"):
+        return (
+            {"red": 0.859, "green": 0.918, "blue": 0.996},
+            {"red": 0.118, "green": 0.251, "blue": 0.686},
+        )
+    if v in ("schoolwide", "teachers", "dismissed"):
+        return (
+            {"red": 0.929, "green": 0.914, "blue": 0.996},
+            {"red": 0.357, "green": 0.129, "blue": 0.714},
+        )
+    if v in ("rejected", "removed", "auto-removed", "kicked", "left", "false", "inactive"):
+        return (
+            {"red": 1.0, "green": 0.894, "blue": 0.902},
+            {"red": 0.620, "green": 0.071, "blue": 0.224},
+        )
+    return None
 
 
 def _get_sheet_metadata_cached(
@@ -1715,7 +1761,7 @@ def _pie_chart_req(
                     "titleTextFormat": {
                         "bold": True,
                         "fontSize": 11,
-                        "fontFamily": "Roboto",
+                        "fontFamily": "Nunito",
                     },
                     "backgroundColor": {"red": 0.99, "green": 0.995, "blue": 0.995},
                     "pieChart": {
@@ -1794,7 +1840,7 @@ def _basic_chart_req(
                     "titleTextFormat": {
                         "bold": True,
                         "fontSize": 11,
-                        "fontFamily": "Roboto",
+                        "fontFamily": "Nunito",
                     },
                     "backgroundColor": {"red": 0.99, "green": 0.995, "blue": 0.995},
                     "basicChart": {
@@ -1875,11 +1921,12 @@ def _apply_sheet_theme(
     theme: dict = _THEME_EMERALD,
     status_col_idx: int | None = None,
     method_col_idx: int | None = None,
+    badge_col_idx: int | None = None,
     currency_cols: tuple[int, ...] = (),
     plain_text_cols: tuple[int, ...] = (),
     chart_builders: list | None = None,
 ):
-    """Apply rich dashboard styling: hidden gridlines, Roboto font, card borders, badges, column widths, and charts."""
+    """Apply adorable pastel boutique styling: hidden gridlines, Nunito font, airy padding, card borders, badges, and charts."""
     sheet_id = getattr(ws, "id", None)
     if sheet_id is None or not hasattr(ss, "batch_update"):
         return
@@ -1888,11 +1935,13 @@ def _apply_sheet_theme(
     summary_end_row = 2 + summary_count  # 1-based inclusive
     border_soft = {
         "style": "SOLID",
-        "color": {"red": 0.82, "green": 0.87, "blue": 0.86},
+        "color": {"red": 0.88, "green": 0.91, "blue": 0.90},
     }
     border_card = {"style": "SOLID_MEDIUM", "color": theme["banner_bg"]}
     table_end_row = header_row_num + max(len(data_rows), 1)
     spacer_row_idx = header_row_num - 2  # 0-based index of blank spacer row
+    cell_pad = {"top": 4, "bottom": 4, "left": 10, "right": 10}
+    zebra_bg = theme.get("zebra_bg", {"red": 0.969, "green": 0.988, "blue": 0.980})
 
     try:
         requests = _existing_chart_delete_requests(ss, sheet_id)
@@ -1911,7 +1960,7 @@ def _apply_sheet_theme(
                         "fields": "tabColor,gridProperties.frozenRowCount,gridProperties.hideGridlines",
                     }
                 },
-                # Global clean typography across active sheet area
+                # Global cozy rounded typography + generous cell padding
                 {
                     "repeatCell": {
                         "range": {
@@ -1923,13 +1972,15 @@ def _apply_sheet_theme(
                         },
                         "cell": {
                             "userEnteredFormat": {
-                                "textFormat": {"fontFamily": "Roboto", "fontSize": 10}
+                                "textFormat": {"fontFamily": "Nunito", "fontSize": 10},
+                                "padding": cell_pad,
+                                "verticalAlignment": "MIDDLE",
                             }
                         },
-                        "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                        "fields": "userEnteredFormat(textFormat(fontFamily,fontSize),padding,verticalAlignment)",
                     }
                 },
-                # Comfortable row heights (Rows 1..9 sum to ~232px so side charts fit cleanly above Table Header!)
+                # Spacious boutique row heights (fit side charts neatly)
                 {
                     "updateDimensionProperties": {
                         "range": {
@@ -1938,7 +1989,7 @@ def _apply_sheet_theme(
                             "startIndex": 0,
                             "endIndex": 1,
                         },
-                        "properties": {"pixelSize": 40},
+                        "properties": {"pixelSize": 46},
                         "fields": "pixelSize",
                     }
                 },
@@ -1950,7 +2001,7 @@ def _apply_sheet_theme(
                             "startIndex": 1,
                             "endIndex": 2,
                         },
-                        "properties": {"pixelSize": 28},
+                        "properties": {"pixelSize": 31},
                         "fields": "pixelSize",
                     }
                 },
@@ -1962,7 +2013,7 @@ def _apply_sheet_theme(
                             "startIndex": 2,
                             "endIndex": max(summary_end_row, 3),
                         },
-                        "properties": {"pixelSize": 25},
+                        "properties": {"pixelSize": 27},
                         "fields": "pixelSize",
                     }
                 },
@@ -1974,7 +2025,7 @@ def _apply_sheet_theme(
                             "startIndex": max(spacer_row_idx, 2),
                             "endIndex": header_row_num - 1,
                         },
-                        "properties": {"pixelSize": 14},
+                        "properties": {"pixelSize": 16},
                         "fields": "pixelSize",
                     }
                 },
@@ -1986,7 +2037,7 @@ def _apply_sheet_theme(
                             "startIndex": header_row_num - 1,
                             "endIndex": header_row_num,
                         },
-                        "properties": {"pixelSize": 32},
+                        "properties": {"pixelSize": 35},
                         "fields": "pixelSize",
                     }
                 },
@@ -1998,7 +2049,7 @@ def _apply_sheet_theme(
                             "startIndex": header_row_num,
                             "endIndex": table_end_row,
                         },
-                        "properties": {"pixelSize": 26},
+                        "properties": {"pixelSize": 30},
                         "fields": "pixelSize",
                     }
                 },
@@ -2018,7 +2069,7 @@ def _apply_sheet_theme(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 13,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -2047,7 +2098,7 @@ def _apply_sheet_theme(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 10,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 0.08,
                                         "green": 0.16,
@@ -2094,7 +2145,7 @@ def _apply_sheet_theme(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 10,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -2156,7 +2207,7 @@ def _apply_sheet_theme(
                                     "backgroundColor": bg,
                                     "textFormat": {
                                         "bold": (k_idx == 2),
-                                        "fontFamily": "Roboto",
+                                        "fontFamily": "Nunito",
                                     },
                                     "verticalAlignment": "MIDDLE",
                                 }
@@ -2239,14 +2290,10 @@ def _apply_sheet_theme(
                     }
                 )
 
-        # Zebra rows + Method & Status pill badges
+        # Zebra rows + Method, Role/Category & Status pill badges
         for offset, row_vals in enumerate(data_rows):
             r_idx = header_row_num + offset
-            bg = (
-                {"red": 0.968, "green": 0.984, "blue": 0.996}
-                if offset % 2 == 1
-                else {"red": 1.0, "green": 1.0, "blue": 1.0}
-            )
+            bg = zebra_bg if offset % 2 == 1 else {"red": 1.0, "green": 1.0, "blue": 1.0}
             requests.append(
                 {
                     "repeatCell": {
@@ -2267,6 +2314,34 @@ def _apply_sheet_theme(
                     }
                 }
             )
+            if badge_col_idx is not None and badge_col_idx < num_cols:
+                b_raw = str(row_vals[badge_col_idx] if badge_col_idx < len(row_vals) else "")
+                b_style = _pill_badge_style(b_raw)
+                if b_style:
+                    requests.append(
+                        {
+                            "repeatCell": {
+                                "range": {
+                                    "sheetId": sheet_id,
+                                    "startRowIndex": r_idx,
+                                    "endRowIndex": r_idx + 1,
+                                    "startColumnIndex": badge_col_idx,
+                                    "endColumnIndex": badge_col_idx + 1,
+                                },
+                                "cell": {
+                                    "userEnteredFormat": {
+                                        "backgroundColor": b_style[0],
+                                        "textFormat": {
+                                            "bold": True,
+                                            "foregroundColor": b_style[1],
+                                        },
+                                        "horizontalAlignment": "CENTER",
+                                    }
+                                },
+                                "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+                            }
+                        }
+                    )
             if method_col_idx is not None and method_col_idx < num_cols:
                 m_val = (
                     str(
@@ -2304,31 +2379,10 @@ def _apply_sheet_theme(
                         }
                     )
             if status_col_idx is not None and status_col_idx < num_cols:
-                st_val = (
-                    str(
-                        row_vals[status_col_idx]
-                        if status_col_idx < len(row_vals)
-                        else ""
-                    )
-                    .strip()
-                    .lower()
+                st_val = str(
+                    row_vals[status_col_idx] if status_col_idx < len(row_vals) else ""
                 )
-                badge_style = None
-                if st_val in ("confirmed", "active", "true"):
-                    badge_style = (
-                        {"red": 0.82, "green": 0.98, "blue": 0.90},
-                        {"red": 0.02, "green": 0.37, "blue": 0.27},
-                    )
-                elif st_val == "pending":
-                    badge_style = (
-                        {"red": 0.99, "green": 0.95, "blue": 0.78},
-                        {"red": 0.57, "green": 0.25, "blue": 0.05},
-                    )
-                elif st_val in ("rejected", "removed", "kicked", "left", "false"):
-                    badge_style = (
-                        {"red": 0.99, "green": 0.89, "blue": 0.89},
-                        {"red": 0.60, "green": 0.11, "blue": 0.11},
-                    )
+                badge_style = _pill_badge_style(st_val)
                 if badge_style:
                     requests.append(
                         {
@@ -2388,6 +2442,7 @@ def _write_decorated_tab(
     theme: dict = _THEME_EMERALD,
     status_col_idx: int | None = None,
     method_col_idx: int | None = None,
+    badge_col_idx: int | None = None,
     currency_cols: tuple[int, ...] = (),
     plain_text_cols: tuple[int, ...] = (),
     chart_builders: list | None = None,
@@ -2487,6 +2542,7 @@ def _write_decorated_tab(
         theme=theme,
         status_col_idx=status_col_idx,
         method_col_idx=method_col_idx,
+        badge_col_idx=badge_col_idx,
         currency_cols=currency_cols,
         plain_text_cols=plain_text_cols,
         chart_builders=chart_builders,
@@ -2599,7 +2655,7 @@ def _format_month_worksheet_with_accounts(
     tx_end_row = tx_header_row + max(len(tx_rows), 1)
     border_soft = {
         "style": "SOLID",
-        "color": {"red": 0.82, "green": 0.87, "blue": 0.86},
+        "color": {"red": 0.88, "green": 0.91, "blue": 0.90},
     }
     border_card = {"style": "SOLID_MEDIUM", "color": theme["banner_bg"]}
     total_block_rows = max(1, grand_total_row - 11)
@@ -2636,13 +2692,15 @@ def _format_month_worksheet_with_accounts(
                         },
                         "cell": {
                             "userEnteredFormat": {
-                                "textFormat": {"fontFamily": "Roboto", "fontSize": 10}
+                                "textFormat": {"fontFamily": "Nunito", "fontSize": 10},
+                                "padding": {"top": 4, "bottom": 4, "left": 10, "right": 10},
+                                "verticalAlignment": "MIDDLE",
                             }
                         },
-                        "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                        "fields": "userEnteredFormat(textFormat(fontFamily,fontSize),padding,verticalAlignment)",
                     }
                 },
-                # Heights: Banner 40, Subhdr 28, 6 KPIs 25, Spacer 14
+                # Heights: Banner 46, Subhdr 31, 6 KPIs 27, Spacer 16
                 {
                     "updateDimensionProperties": {
                         "range": {
@@ -2737,7 +2795,7 @@ def _format_month_worksheet_with_accounts(
                             "startIndex": tx_banner_row - 1,
                             "endIndex": tx_header_row,
                         },
-                        "properties": {"pixelSize": 30},
+                        "properties": {"pixelSize": 34},
                         "fields": "pixelSize",
                     }
                 },
@@ -2749,7 +2807,7 @@ def _format_month_worksheet_with_accounts(
                             "startIndex": tx_header_row,
                             "endIndex": tx_end_row,
                         },
-                        "properties": {"pixelSize": 26},
+                        "properties": {"pixelSize": 30},
                         "fields": "pixelSize",
                     }
                 },
@@ -2769,7 +2827,7 @@ def _format_month_worksheet_with_accounts(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 13,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -2796,7 +2854,7 @@ def _format_month_worksheet_with_accounts(
                                 "backgroundColor": theme["subhdr_bg"],
                                 "textFormat": {
                                     "bold": True,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 0.08,
                                         "green": 0.16,
@@ -2821,7 +2879,7 @@ def _format_month_worksheet_with_accounts(
                         "cell": {
                             "userEnteredFormat": {
                                 "backgroundColor": theme["kpi_bg"],
-                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "textFormat": {"bold": True, "fontFamily": "Nunito"},
                             }
                         },
                         "fields": "userEnteredFormat(backgroundColor,textFormat)",
@@ -2900,7 +2958,7 @@ def _format_month_worksheet_with_accounts(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 11,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": theme["banner_bg"],
                                 },
                                 "verticalAlignment": "MIDDLE",
@@ -2923,7 +2981,7 @@ def _format_month_worksheet_with_accounts(
                                 "backgroundColor": theme["tblhdr_bg"],
                                 "textFormat": {
                                     "bold": True,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -2955,7 +3013,7 @@ def _format_month_worksheet_with_accounts(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 10,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": theme["banner_bg"],
                                 },
                                 "verticalAlignment": "MIDDLE",
@@ -2976,7 +3034,7 @@ def _format_month_worksheet_with_accounts(
                         "cell": {
                             "userEnteredFormat": {
                                 "backgroundColor": theme["subhdr_bg"],
-                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "textFormat": {"bold": True, "fontFamily": "Nunito"},
                                 "verticalAlignment": "MIDDLE",
                             }
                         },
@@ -3075,7 +3133,7 @@ def _format_month_worksheet_with_accounts(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 11,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": theme["banner_bg"],
                                 },
                                 "verticalAlignment": "MIDDLE",
@@ -3098,7 +3156,7 @@ def _format_month_worksheet_with_accounts(
                                 "backgroundColor": theme["tblhdr_bg"],
                                 "textFormat": {
                                     "bold": True,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -3264,7 +3322,7 @@ def _format_month_worksheet_with_accounts(
                         "cell": {
                             "userEnteredFormat": {
                                 "backgroundColor": {"red": 0.94, "green": 0.97, "blue": 0.99},
-                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "textFormat": {"bold": True, "fontFamily": "Nunito"},
                                 "verticalAlignment": "MIDDLE",
                             }
                         },
@@ -3858,8 +3916,9 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
         ],
         _ADMINS_HEADERS,
         adm_data,
-        theme=_THEME_TEAL,
+        theme=_THEME_NAVY,
         status_col_idx=4,
+        badge_col_idx=3,
         plain_text_cols=(0,),
     )
     decorated.append(_ADMINS_SHEET)
@@ -4005,6 +4064,7 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
         ch_data,
         theme=_THEME_NAVY,
         status_col_idx=3,
+        badge_col_idx=5,
         plain_text_cols=(0,),
         chart_builders=[
             lambda sid: _pie_chart_req(
@@ -4093,7 +4153,7 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
         ],
         _MOD_LOGS_HEADERS,
         ml_data,
-        theme=_THEME_NAVY,
+        theme=_THEME_ROSE,
         plain_text_cols=(1, 3),
         chart_builders=[
             lambda sid: _basic_chart_req(
@@ -4245,8 +4305,9 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
         ],
         _SAFETY_REPORTS_HEADERS,
         sr_data,
-        theme=_THEME_NAVY,
+        theme=_THEME_ROSE,
         status_col_idx=12,
+        badge_col_idx=4,
         plain_text_cols=(0, 2, 5, 7, 9, 10),
         chart_builders=[
             lambda sid: _basic_chart_req(
@@ -4293,7 +4354,7 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
         ],
         _RECEIPT_HASHES_HEADERS,
         rh_data,
-        theme=_THEME_TEAL,
+        theme=_THEME_ROSE,
         plain_text_cols=(2, 3, 4, 6),
     )
     decorated.append(_RECEIPT_HASHES_SHEET)
@@ -4399,6 +4460,7 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
         _CERTIFICATES_HEADERS,
         cert_data,
         theme=_THEME_GOLD_EXEC,
+        badge_col_idx=8,
         plain_text_cols=(0, 2, 6, 7, 10),
         currency_cols=(5,),
     )
@@ -4436,6 +4498,8 @@ def _sync_and_decorate_internal(
                 _ADMIN_LOGS_SHEET,
                 _SAFETY_REPORTS_SHEET,
                 _RECEIPT_HASHES_SHEET,
+                _STUDENTS_SHEET,
+                _CERTIFICATES_SHEET,
             ],
         )
     try:
@@ -4544,10 +4608,12 @@ def _format_annual_worksheet(
                         },
                         "cell": {
                             "userEnteredFormat": {
-                                "textFormat": {"fontFamily": "Roboto", "fontSize": 10}
+                                "textFormat": {"fontFamily": "Nunito", "fontSize": 10},
+                                "padding": {"top": 4, "bottom": 4, "left": 10, "right": 10},
+                                "verticalAlignment": "MIDDLE",
                             }
                         },
-                        "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)",
+                        "fields": "userEnteredFormat(textFormat(fontFamily,fontSize),padding,verticalAlignment)",
                     }
                 },
                 # Heights
@@ -4615,7 +4681,7 @@ def _format_annual_worksheet(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 13,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -4643,7 +4709,7 @@ def _format_annual_worksheet(
                                 "backgroundColor": theme["subhdr_bg"],
                                 "textFormat": {
                                     "bold": True,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 0.10,
                                         "green": 0.14,
@@ -4668,7 +4734,7 @@ def _format_annual_worksheet(
                         "cell": {
                             "userEnteredFormat": {
                                 "backgroundColor": theme["subhdr_bg"],
-                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "textFormat": {"bold": True, "fontFamily": "Nunito"},
                                 "verticalAlignment": "MIDDLE",
                             }
                         },
@@ -4733,7 +4799,7 @@ def _format_annual_worksheet(
                         "cell": {
                             "userEnteredFormat": {
                                 "backgroundColor": theme["kpi_bg"],
-                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "textFormat": {"bold": True, "fontFamily": "Nunito"},
                             }
                         },
                         "fields": "userEnteredFormat(backgroundColor,textFormat)",
@@ -4794,7 +4860,7 @@ def _format_annual_worksheet(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 11,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": theme["banner_bg"],
                                 },
                                 "verticalAlignment": "MIDDLE",
@@ -4822,7 +4888,7 @@ def _format_annual_worksheet(
                                 "textFormat": {
                                     "bold": True,
                                     "fontSize": 11,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": theme["banner_bg"],
                                 },
                                 "verticalAlignment": "MIDDLE",
@@ -4846,7 +4912,7 @@ def _format_annual_worksheet(
                                 "backgroundColor": theme["tblhdr_bg"],
                                 "textFormat": {
                                     "bold": True,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -4873,7 +4939,7 @@ def _format_annual_worksheet(
                                 "backgroundColor": theme["tblhdr_bg"],
                                 "textFormat": {
                                     "bold": True,
-                                    "fontFamily": "Roboto",
+                                    "fontFamily": "Nunito",
                                     "foregroundColor": {
                                         "red": 1,
                                         "green": 1,
@@ -4903,7 +4969,7 @@ def _format_annual_worksheet(
                                     "green": 0.94,
                                     "blue": 0.89,
                                 },
-                                "textFormat": {"bold": True, "fontFamily": "Roboto"},
+                                "textFormat": {"bold": True, "fontFamily": "Nunito"},
                                 "verticalAlignment": "MIDDLE",
                             }
                         },
