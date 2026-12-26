@@ -16,7 +16,7 @@ import time
 import telebot
 from http.server import BaseHTTPRequestHandler
 
-from lib import broadcast, cert, config, moderation, security, sheets, state
+from lib import broadcast, cert, config, moderation, phash, security, sheets, state
 from lib import messages as MSG
 from lib.drive import upload_screenshot
 from lib.vision import extract_payment_info
@@ -32,6 +32,27 @@ def _safe_delete(chat_id: int, message_id: int):
         bot.delete_message(chat_id, message_id)
     except Exception:
         pass
+
+
+def _get_webapp_url(mode: str = "") -> str:
+    """Return HTTPS Mini App URL (Telegram requires HTTPS for WebAppInfo buttons)."""
+    base = (
+        os.getenv("WEBAPP_URL", "").strip()
+        or os.getenv("PUBLIC_BASE_URL", "").strip()
+        or "https://donate-for-school.vercel.app"
+    ).rstrip("/")
+    if not base.startswith("https://"):
+        base = "https://donate-for-school.vercel.app"
+    return f"{base}/api/webapp?mode={mode}" if mode else f"{base}/api/webapp"
+
+
+def _make_webapp_button(label: str, mode: str = "") -> telebot.types.InlineKeyboardButton:
+    """Create an InlineKeyboardButton carrying WebAppInfo safely."""
+    url = _get_webapp_url(mode)
+    web_app_cls = getattr(telebot.types, "WebAppInfo", None)
+    if web_app_cls is not None:
+        return telebot.types.InlineKeyboardButton(label, web_app=web_app_cls(url))
+    return telebot.types.InlineKeyboardButton(label, url=url)
 
 
 def _safe_answer_callback(call_id: str, text: str | None = None):
@@ -242,12 +263,16 @@ def _make_start_keyboard(user_id: int | None = None) -> telebot.types.InlineKeyb
         telebot.types.InlineKeyboardButton(MSG.START_BUTTON, callback_data="begin"),
         telebot.types.InlineKeyboardButton(MSG.CERT_BUTTON, callback_data="cert_menu"),
     )
+    kb.row(
+        _make_webapp_button("📱 လှူဒါန်းမှု မှတ်တမ်း & Progress (Mini App)"),
+    )
     if user_id is not None and security.is_admin(user_id):
         kb.row(
             telebot.types.InlineKeyboardButton(
                 "👨‍💼 Admin ထိန်းချုပ်ခန်းမ",
                 callback_data="adm_home_open",
-            )
+            ),
+            _make_webapp_button("📱 Admin WebApp", mode="admin"),
         )
     return kb
 
@@ -452,6 +477,8 @@ def _send_certificate_for_user(
             amount=amount,
             date_str=date_str,
             fallback_name=fallback,
+            student_id=student_id,
+            tx_id=str(donation.get("Transaction ID", "") or "").strip(),
         )
         _safe_delete(chat_id, wait_msg.message_id)
 
@@ -478,6 +505,7 @@ _BC_TARGET_LABELS = {
     "High": "🎓 အထက်တန်း (High)",
     "Schoolwide": "🏫 တစ်ကျောင်းလုံး (Schoolwide)",
     "Teachers": "👩‍🏫 ဆရာ/ဆရာမများ (Teachers)",
+    "Homework": "📚 အိမ်စာအုပ်စု (Homework)",
     "USERS": "👤 Bot DM အသုံးပြုသူအားလုံး",
     "EVERYONE": "🌟 အားလုံး (Chats + Bot DM Users)",
 }
@@ -504,20 +532,29 @@ def _category_label(cat: str) -> str:
 
 def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
     pending_cnt = len(sheets.get_pending_donations())
+    reports_cnt = len(sheets.get_safety_reports(status_filter="Pending"))
     month_label = sheets.month_tab_name()
     text = (
         "👨‍💼 <b>Admin ထိန်းချုပ်ခန်းမ</b>\n"
         "─────────────────────\n"
         f"⏳ စိစစ်အတည်ပြုရန် အလှူ - <b>{pending_cnt}</b> ခု\n"
+        f"🚨 စစ်ဆေးရန် သတင်းပို့ချက် - <b>{reports_cnt}</b> ခု\n"
         f"📆 လက်ရှိလ Google Sheet - <code>{html.escape(month_label)}</code>\n\n"
         "အသုံးပြုလိုသော လုပ်ဆောင်ချက်ကို ခလုတ်နှိပ်၍ ရွေးချယ်ပေးပါ 👇"
     )
     kb = telebot.types.InlineKeyboardMarkup(row_width=2)
     kb.add(
         telebot.types.InlineKeyboardButton(
-            f"⏳ စိစစ်ရန် အလှူများ ({pending_cnt})",
+            f"⏳ စိစစ်ရန် ({pending_cnt})",
             callback_data="adm_pending:0",
-        )
+        ),
+        telebot.types.InlineKeyboardButton(
+            f"🚨 သတင်းပို့ချက်များ ({reports_cnt})",
+            callback_data="adm_reports:0",
+        ),
+    )
+    kb.add(
+        _make_webapp_button("📱 Admin WebApp (Zoom + 1-Tap Approve)", mode="admin"),
     )
     kb.add(
         telebot.types.InlineKeyboardButton("📑 စာရင်းအင်း", callback_data="adm_stats"),
@@ -646,6 +683,81 @@ def _build_pending_list_view(page: int = 0) -> tuple[str, telebot.types.InlineKe
     return _build_pending_donation_card(pending[idx], index=idx, total=len(pending), for_tab=True)
 
 
+def _build_safety_report_card(
+    rec: dict,
+    index: int = 0,
+    total: int = 1,
+) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    rid = str(rec.get("Report ID", "")).strip()
+    ts = str(rec.get("Timestamp", "") or "-")
+    chat_title = str(rec.get("Chat Title", rec.get("Chat ID", "-")) or "-")
+    cat = str(rec.get("Category", "") or "-")
+    sender = str(rec.get("Username", "") or rec.get("Sender Name", "") or rec.get("User ID", "-") or "-")
+    mtype = str(rec.get("Media Type", "") or "media")
+    reason = str(rec.get("Reason", "") or "-")
+    status = str(rec.get("Status", "Pending") or "Pending").strip()
+    reviewed_by = str(rec.get("Reviewed By", "") or "")
+    badge = "⏳ Pending" if status.lower() == "pending" else html.escape(status)
+
+    text = (
+        f"🚨 <b>လုံခြုံရေး သတင်းပို့ချက် ({index + 1} / {total})</b>\n"
+        f"─────────────────────\n"
+        f"🆔 Report ID    : <code>{html.escape(rid)}</code> [{badge}]\n"
+        f"💬 Chat         : <b>{html.escape(chat_title)}</b> ({html.escape(cat)})\n"
+        f"👤 ပေးပို့သူ       : {html.escape(sender)}\n"
+        f"📎 Media        : <code>{html.escape(mtype)}</code>\n"
+        f"⚠️ အကြောင်းရင်း : {html.escape(reason[:160])}\n"
+        f"🕐 အချိန်        : <code>{html.escape(ts)}</code>\n"
+        + (f"👨‍💼 စစ်ဆေးသူ     : {html.escape(reviewed_by)}\n" if reviewed_by else "")
+        + "─────────────────────\n"
+        "အိမ်စာအုပ်စုမှ ပုံ/ဗီဒီယို မသင့်လျော်ပါက Admin မှ အတည်ပြု ဖျက်သိမ်းနိုင်ပါသည်။"
+    )
+
+    kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+    if status.lower() == "pending" and rid:
+        kb.add(
+            telebot.types.InlineKeyboardButton(
+                "🗑️ အဖွဲ့ထဲမှ ဖျက်မည်",
+                callback_data=f"rep_del:{rid}",
+            ),
+            telebot.types.InlineKeyboardButton(
+                "✅ ပြဿနာမရှိ (Dismiss)",
+                callback_data=f"rep_ok:{rid}",
+            ),
+        )
+    if total > 1:
+        nav = []
+        if index > 0:
+            nav.append(telebot.types.InlineKeyboardButton("⬅️ ရှေ့", callback_data=f"adm_reports:{index - 1}"))
+        nav.append(telebot.types.InlineKeyboardButton(f"{index + 1}/{total}", callback_data="noop"))
+        if index < total - 1:
+            nav.append(telebot.types.InlineKeyboardButton("နောက် ➡️", callback_data=f"adm_reports:{index + 1}"))
+        kb.row(*nav)
+    kb.add(
+        telebot.types.InlineKeyboardButton("🔄 ပြန်စစ်မည်", callback_data=f"adm_reports:{index}"),
+        telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+    )
+    return text, kb
+
+
+def _build_safety_reports_view(page: int = 0) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    pending_reps = sheets.get_safety_reports(status_filter="Pending", limit=30)
+    reports = pending_reps if pending_reps else sheets.get_safety_reports(limit=15)
+    if not reports:
+        kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+        kb.add(
+            telebot.types.InlineKeyboardButton("🔄 ပြန်စစ်မည်", callback_data="adm_reports:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        return (
+            "✅ <b>စစ်ဆေးရန် ကျန်ရှိသော Media သတင်းပို့ချက် မရှိပါ</b>\n\n"
+            "အိမ်စာအုပ်စု (Homework) နှင့် Group/Channel များ လုံခြုံစွာ လည်ပတ်နေပါသည်။",
+            kb,
+        )
+    idx = max(0, min(page, len(reports) - 1))
+    return _build_safety_report_card(reports[idx], index=idx, total=len(reports))
+
+
 def _confirm_and_issue_certificate(
     admin_user: telebot.types.User,
     row_num: int,
@@ -707,6 +819,8 @@ def _confirm_and_issue_certificate(
                 amount=conf_amt,
                 date_str="",
                 fallback_name=student_id or "Valued Donor",
+                student_id=student_id,
+                tx_id=tx_id,
             )
             if pdf_bytes:
                 doc_buf = io.BytesIO(pdf_bytes)
@@ -879,10 +993,11 @@ def _build_broadcast_target_view() -> tuple[str, telebot.types.InlineKeyboardMar
         telebot.types.InlineKeyboardButton(f"🏫 တစ်ကျောင်းလုံး ({counts['Schoolwide']})", callback_data="bc_target:Schoolwide"),
     )
     kb.add(
-        telebot.types.InlineKeyboardButton(f"👩‍🏫 ဆရာ/ဆရာမများ ({counts['Teachers']})", callback_data="bc_target:Teachers"),
-        telebot.types.InlineKeyboardButton("👤 Bot DM သုံးသူများ", callback_data="bc_target:USERS"),
+        telebot.types.InlineKeyboardButton(f"👩‍🏫 ဆရာ/ဆရာမများ ({counts.get('Teachers', 0)})", callback_data="bc_target:Teachers"),
+        telebot.types.InlineKeyboardButton(f"📚 အိမ်စာအုပ်စု ({counts.get('Homework', 0)})", callback_data="bc_target:Homework"),
     )
     kb.add(
+        telebot.types.InlineKeyboardButton("👤 Bot DM သုံးသူများ", callback_data="bc_target:USERS"),
         telebot.types.InlineKeyboardButton("🌟 အားလုံး (Chats + Bot DM)", callback_data="bc_target:EVERYONE"),
     )
     kb.add(
@@ -980,6 +1095,7 @@ def _build_chat_category_view(target_id: str, show_back: bool = True) -> tuple[s
     )
     kb.add(
         telebot.types.InlineKeyboardButton("👩‍🏫 ဆရာ/ဆရာမများ", callback_data=f"chat_setcat:{target_id}:Teachers"),
+        telebot.types.InlineKeyboardButton("📚 အိမ်စာ (0-Cost Guard)", callback_data=f"chat_setcat:{target_id}:Homework"),
     )
     kb.add(
         telebot.types.InlineKeyboardButton("🗑️ စာရင်းမှ ဖယ်မည်", callback_data=f"chat_remove:{target_id}"),
@@ -1184,6 +1300,7 @@ def handle_my_chat_member(event: telebot.types.ChatMemberUpdated):
     )
     kb.add(
         telebot.types.InlineKeyboardButton("👩‍🏫 ဆရာ/ဆရာမများ", callback_data=f"chat_setcat:{chat.id}:Teachers"),
+        telebot.types.InlineKeyboardButton("📚 အိမ်စာ (0-Cost Guard)", callback_data=f"chat_setcat:{chat.id}:Homework"),
     )
 
     recipients = set(config.ADMIN_IDS)
@@ -1464,6 +1581,70 @@ def handle_callback(call: telebot.types.CallbackQuery):
             reply_markup=kb,
             disable_web_page_preview=True,
         )
+        return
+
+    if data.startswith("adm_reports:"):
+        if not security.is_admin(user_id):
+            return
+        raw_page = data.split(":", 1)[1]
+        page = int(raw_page) if raw_page.isdigit() else 0
+        text, kb = _build_safety_reports_view(page)
+        bot.edit_message_text(
+            text, chat_id, msg_id,
+            parse_mode="HTML",
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+        return
+
+    if data.startswith("rep_view:"):
+        if not security.is_admin(user_id):
+            return
+        rid = data.split(":", 1)[1]
+        rec = sheets.get_safety_report_by_id(rid)
+        if not rec:
+            bot.send_message(chat_id, f"❌ Report <code>{html.escape(rid)}</code> မတွေ့ပါ။", parse_mode="HTML")
+            return
+        text, kb = _build_safety_report_card(rec, index=0, total=1)
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("rep_del:"):
+        if not security.is_admin(user_id):
+            return
+        rid = data.split(":", 1)[1]
+        ok, res_text = moderation.approve_report_removal(
+            bot, rid, _display_name(call.from_user), admin_id=user_id,
+        )
+        rem = len(sheets.get_safety_reports(status_filter="Pending"))
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            telebot.types.InlineKeyboardButton(f"🚨 ကျန်ရှိသော သတင်းပို့ချက်များ ({rem})", callback_data="adm_reports:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        try:
+            bot.edit_message_text(res_text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            bot.send_message(chat_id, res_text, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("rep_ok:"):
+        if not security.is_admin(user_id):
+            return
+        rid = data.split(":", 1)[1]
+        ok, res_text = moderation.dismiss_safety_report(
+            rid, _display_name(call.from_user), admin_id=user_id,
+        )
+        rem = len(sheets.get_safety_reports(status_filter="Pending"))
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            telebot.types.InlineKeyboardButton(f"🚨 ကျန်ရှိသော သတင်းပို့ချက်များ ({rem})", callback_data="adm_reports:0"),
+            telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+        )
+        try:
+            bot.edit_message_text(res_text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            bot.send_message(chat_id, res_text, parse_mode="HTML", reply_markup=kb)
         return
 
     if data == "adm_annual":
@@ -2150,6 +2331,32 @@ def handle_photo(message: telebot.types.Message):
             state.reset(user_id)
             return
 
+        # ── Perceptual Image Hashing (pHash/dHash) + Anti-Edit Integrity Check ─
+        known_hashes = sheets.get_known_receipt_hashes()
+        integrity = phash.analyze_receipt_integrity(
+            image_bytes=image_bytes,
+            entered_amount=str(entered_amount),
+            extracted=extracted,
+            known_hashes=known_hashes,
+        )
+        if integrity.get("is_duplicate_image"):
+            _safe_delete(chat_id, processing_msg.message_id)
+            matched_sid = html.escape(str(integrity.get("matched_sid", "-") or "-"))
+            matched_tx = html.escape(str(integrity.get("matched_tx", "-") or "-"))
+            bot.send_message(
+                chat_id,
+                "⚠️ <b>ဤပြေစာပုံ (သို့မဟုတ် ဖြတ်တောက်/ပြုပြင်ထားသော မိတ္တူပုံ) ကို ယခင်က တင်သွင်းပြီး ဖြစ်နေပါသည်</b>\n\n"
+                f"🔍 pHash တူညီမှု: Hamming Distance <code>{integrity.get('match_distance', 0)}</code> "
+                f"(Student: <code>{matched_sid}</code> | TX: <code>{matched_tx}</code>)\n"
+                "ကျေးဇူးပြု၍ လတ်တလော ငွေလွှဲထားသော Screenshot အစစ်အမှန်ကိုသာ ပေးပို့ပေးပါ။",
+                parse_mode="HTML",
+            )
+            state.reset(user_id)
+            return
+        ss_dhash = integrity.get("dhash", "")
+        ss_center_dhash = integrity.get("center_dhash", "")
+        edit_flags = integrity.get("edit_flags", [])
+
         # ── Account verification & clean recipient normalization ──────────────
         to_account = extracted.get("to_account", "")
         if not _accounts_match(account_number, extracted):
@@ -2191,6 +2398,19 @@ def handle_photo(message: telebot.types.Message):
             bot.send_message(chat_id, "🙏 အားနာပါသည် — မှတ်တမ်း တင်မရသေးပါသဖြင့် ထပ်မံကြိုးစားပေးပါနော်။")
             state.set_step(user_id, "waiting_screenshot")
             return
+
+        if ss_dhash:
+            try:
+                sheets.save_receipt_hash(
+                    student_id=student_id,
+                    tx_id=tx_id,
+                    dhash=ss_dhash,
+                    center_dhash=ss_center_dhash,
+                    edit_flags=", ".join(edit_flags),
+                    user_id=user_id,
+                )
+            except Exception as ph_err:
+                print(f"[phash] save failed: {ph_err}")
 
         _safe_delete(chat_id, processing_msg.message_id)
 
@@ -2239,6 +2459,11 @@ def handle_photo(message: telebot.types.Message):
                     total=len(pending_list),
                     for_tab=False,
                 )
+                if edit_flags:
+                    alert_text += (
+                        f"\n\n🛡️ <b>Anti-Edit Check:</b> "
+                        f"<code>{html.escape(', '.join(edit_flags))}</code>"
+                    )
                 for aid in sheets.get_all_admin_ids():
                     try:
                         bot.send_message(

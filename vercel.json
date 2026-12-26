@@ -12,6 +12,12 @@
     },
     "api/cron.py": {
       "maxDuration": 30
+    },
+    "api/verify.py": {
+      "maxDuration": 30
+    },
+    "api/webapp.py": {
+      "maxDuration": 30
     }
   },
   "crons": [

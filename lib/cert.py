@@ -10,11 +10,19 @@ overlays three dynamic fields calibrated against Monthly Donor Certi/24.png:
 
 Output: PDF bytes ready to send directly via bot.send_document().
 """
+import hashlib
+import hmac
 import io
 import os
 import re
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlencode
 from PIL import Image, ImageDraw, ImageFont
+
+try:
+    import qrcode
+except ImportError:  # pragma: no cover
+    qrcode = None
 
 # ─── Paths ────────────────────────────────────────────────────────────────────
 _BASE_DIR    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,6 +52,111 @@ _AMOUNT_COLOR     = (235, 97, 12)  # exact orange matching template body text
 # Date zone measured from 24.png: y = 3902..4052, baseline ~ 4025
 _DATE_BASELINE = 4025
 _DATE_COLOR    = (227, 38, 36)     # exact dark red matching 24.png
+
+_VERIFY_BASE_URL = os.getenv(
+    "CERT_VERIFY_BASE_URL",
+    "https://donate-for-school.vercel.app/api/verify",
+)
+
+
+def _signing_secret() -> bytes:
+    raw = os.getenv("BOT_TOKEN", "").strip() or os.getenv("WEBHOOK_SECRET", "").strip() or "yfhs-cert-verify-v1"
+    return hashlib.sha256(f"cert-verify:{raw}".encode("utf-8")).digest()
+
+
+def make_cert_signature(
+    student_id: str,
+    amount: str,
+    date_text: str,
+    tx_id: str = "",
+) -> str:
+    """Create a 16-hex HMAC-SHA256 tamper-proof signature for a certificate."""
+    amt_norm = _format_amount(amount)
+    payload = f"{(student_id or '').strip().upper()}|{amt_norm}|{(date_text or '').strip()}|{(tx_id or '').strip()}"
+    return hmac.new(_signing_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def verify_cert_signature(
+    student_id: str,
+    amount: str,
+    date_text: str,
+    tx_id: str,
+    sig: str,
+) -> bool:
+    """Verify certificate verification QR parameters in constant time."""
+    if not sig or len(sig.strip()) < 16:
+        return False
+    expected = make_cert_signature(student_id, amount, date_text, tx_id=tx_id)
+    return hmac.compare_digest(expected, sig.strip().lower())
+
+
+def build_verify_url(
+    student_id: str,
+    amount: str,
+    date_text: str,
+    tx_id: str = "",
+    recipient: str = "",
+) -> str:
+    """Build signed QR verification URL embedded onto generated PDF certificates."""
+    amt_norm = _format_amount(amount)
+    sig = make_cert_signature(student_id, amt_norm, date_text, tx_id=tx_id)
+    params = {
+        "sid": (student_id or "-").strip(),
+        "amt": amt_norm,
+        "dt": (date_text or "").strip(),
+        "sig": sig,
+    }
+    if tx_id:
+        params["tx"] = str(tx_id).strip()
+    if recipient:
+        params["name"] = str(recipient).strip()[:64]
+    return f"{_VERIFY_BASE_URL}?{urlencode(params)}"
+
+
+def _draw_qr_badge(
+    img: Image.Image,
+    verify_url: str,
+    code_label: str = "",
+):
+    """Draw a framed scannable QR verification badge in clean white bottom-right space (x=5040, y=2760)."""
+    if qrcode is None or not verify_url:
+        return
+    try:
+        qr = qrcode.QRCode(
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=8,
+            border=2,
+        )
+        qr.add_data(verify_url)
+        qr.make(fit=True)
+        qr_img = qr.make_image(fill_color="#1B2A5B", back_color="white").convert("RGB")
+        qr_size = 310
+        qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.NEAREST)
+
+        box_x0, box_y0 = 5040, 2750
+        pad = 22
+        box_w = qr_size + pad * 2
+        box_h = qr_size + pad * 2 + 54
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle(
+            [box_x0, box_y0, box_x0 + box_w, box_y0 + box_h],
+            radius=18,
+            fill=(255, 255, 255),
+            outline=(180, 146, 76),
+            width=3,
+        )
+        img.paste(qr_img, (box_x0 + pad, box_y0 + pad))
+
+        lbl_font_path = _CALIBRI if os.path.exists(_CALIBRI) else _TNR_BOLD
+        lbl_font = ImageFont.truetype(lbl_font_path, size=24)
+        sub_font = ImageFont.truetype(lbl_font_path, size=19)
+        cx = box_x0 + box_w // 2
+        draw.text((cx, box_y0 + pad + qr_size + 14), "SCAN TO VERIFY", fill=(35, 50, 120), font=lbl_font, anchor="mm")
+        if code_label:
+            draw.text((cx, box_y0 + pad + qr_size + 40), code_label[:22], fill=(100, 110, 130), font=sub_font, anchor="mm")
+    except Exception as e:
+        print(f"[cert] QR draw skipped: {e}")
 
 
 def _ordinal_suffix(day: int) -> str:
@@ -164,9 +277,12 @@ def render_certificate_image(
     amount: str,
     date_str: str = "",
     fallback_name: str = "Valued Donor",
+    student_id: str = "",
+    tx_id: str = "",
 ) -> Image.Image:
     """
-    Render the Certificate of Appreciation onto a copy of the template and return a PIL Image.
+    Render the Certificate of Appreciation onto a copy of the template and return a PIL Image,
+    complete with Name, Amount, Date, and signed Tamper-Proof QR Verification Code.
     """
     img = Image.open(_TEMPLATE).convert("RGB")
     draw = ImageDraw.Draw(img)
@@ -216,6 +332,18 @@ def render_certificate_image(
     draw.text((W // 2, _DATE_BASELINE), date_text, fill=_DATE_COLOR, font=date_font, anchor="ms")
     print(f"[cert] Date '{date_text}' at ({W // 2},{_DATE_BASELINE})")
 
+    # ── 4. VERIFICATION QR BADGE — Signed URL in clean right corner ──────────
+    sid_for_qr = (student_id or fallback_name or name_text).strip()
+    verify_url = build_verify_url(
+        student_id=sid_for_qr,
+        amount=amount_text,
+        date_text=date_text,
+        tx_id=tx_id,
+        recipient=name_text,
+    )
+    sig_short = make_cert_signature(sid_for_qr, amount_text, date_text, tx_id=tx_id)[:8].upper()
+    _draw_qr_badge(img, verify_url, code_label=f"ID: {sid_for_qr} • #{sig_short}")
+
     return img
 
 
@@ -224,21 +352,32 @@ def generate_certificate_pdf(
     amount: str,
     date_str: str = "",
     fallback_name: str = "Valued Donor",
+    student_id: str = "",
+    tx_id: str = "",
 ) -> bytes:
     """
-    Generate a Certificate of Appreciation PDF.
+    Generate a Certificate of Appreciation PDF with embedded Verification QR code.
 
     Args:
         name:          Recipient name (Telegram display name or custom name).
         amount:        Donation amount as string e.g. '50000' or '50,000'.
         date_str:      Optional date string from OCR or submission timestamp.
         fallback_name: Fallback Latin name (e.g. Student ID) if name has only emojis/non-renderable chars.
+        student_id:    Optional Student ID used inside the signed QR verification URL.
+        tx_id:         Optional Transaction ID used inside the signed QR verification URL.
 
     Returns:
         PDF bytes. On failure, returns empty bytes.
     """
     try:
-        img = render_certificate_image(name, amount, date_str, fallback_name=fallback_name)
+        img = render_certificate_image(
+            name,
+            amount,
+            date_str,
+            fallback_name=fallback_name,
+            student_id=student_id,
+            tx_id=tx_id,
+        )
         buf = io.BytesIO()
         img.save(buf, format="PDF", resolution=150)
         buf.seek(0)

@@ -5,3 +5,4 @@ google-api-python-client==2.134.0
 google-auth-httplib2==0.2.0
 Pillow==10.4.0
 requests==2.32.3
+qrcode==7.4.2

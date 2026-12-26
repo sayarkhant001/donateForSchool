@@ -1642,5 +1642,475 @@ class TestEndToEndBotFlows(unittest.TestCase):
         self.assertEqual(app.bot.send_photo.call_args[0][1], "cached_fid_1")
 
 
+class TestEnterpriseUpgrades(unittest.TestCase):
+    """
+    Comprehensive tests for the 5 Enterprise School Assistant upgrades:
+      1. Signed QR Certificate Verification (`lib/cert.py` + `api/verify.py`)
+      2. Perceptual Image Hashing (`lib/phash.py`) & Anti-Edit OCR check in `api/index.py`
+      3. Distributed Redis / Vercel KV state + rate limit with RAM/Sheets fallback (`lib/state.py`)
+      4. Homework group $0-cost NSFW guard -> Safety Reports -> Admin Approve Delete (`lib/moderation.py`)
+      5. Telegram Mini App HMAC auth, Bootstrap JSON, and 1-Tap Admin POST actions (`api/webapp.py`)
+    """
+
+    def setUp(self):
+        state._states.clear()
+        state._rate_limits.clear()
+        state._strikes.clear()
+        moderation._warn_cooldowns.clear()
+        security.clear_security_caches()
+        sheets.clear_caches()
+
+        self.fake_ss = FakeSpreadsheet({
+            "Donations": [sheets._DONATIONS_HEADERS],
+            "Payment Accounts": [
+                sheets._ACCOUNTS_HEADERS,
+                ["Grade 10", "Sayar Khant", "09123456789", "Wave Khant", "09987654321", "NUG Khant", "NUG9988", "TRUE"],
+            ],
+            "Settings": [
+                ["Key", "Value"],
+                ["fundraising_goal_ks", "2000000"],
+                ["fundraising_class_goal_ks", "500000"],
+                ["thank_you_message", "Thanks {student_id} {class_name} {method} {amount} {account_name} {transaction_id} {date_time}"],
+            ],
+            "Users": [["User ID", "Username", "First Seen"]],
+        })
+
+        self.patch_ss = patch("lib.sheets._get_spreadsheet", return_value=self.fake_ss)
+        self.patch_ss.start()
+
+        self.orig_bot = app.bot
+
+    def tearDown(self):
+        app.bot = self.orig_bot
+        self.patch_ss.stop()
+
+    def _make_receipt_png(self, editor_software: str = "") -> bytes:
+        img = Image.new("RGB", (520, 820), color=(248, 250, 252))
+        d = ImageDraw.Draw(img)
+        # Distinct asymmetric visual blocks across status bar, card header, amount badge, footer
+        d.rectangle([0, 0, 520, 70], fill=(15, 23, 42))
+        d.rectangle([28, 100, 492, 230], fill=(37, 99, 235))
+        d.ellipse([200, 120, 320, 210], fill=(250, 204, 21))
+        d.rectangle([36, 260, 484, 520], fill=(255, 255, 255), outline=(148, 163, 184), width=3)
+        d.rectangle([60, 300, 340, 345], fill=(30, 41, 59))
+        d.rectangle([60, 370, 240, 415], fill=(16, 185, 129))
+        d.rectangle([260, 430, 450, 485], fill=(239, 68, 68))
+        d.rectangle([0, 740, 520, 820], fill=(226, 232, 240))
+        buf = io.BytesIO()
+        if editor_software:
+            exif = img.getexif()
+            exif[305] = editor_software
+            img.save(buf, format="PNG", exif=exif)
+        else:
+            img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    def _sign_webapp_init_data(self, user_obj: dict, auth_date: int | None = None) -> str:
+        import hashlib, hmac
+        from urllib.parse import urlencode
+        ts = int(auth_date if auth_date is not None else __import__("time").time())
+        pairs = {
+            "auth_date": str(ts),
+            "query_id": "AAEAAAE",
+            "user": json.dumps(user_obj, separators=(",", ":")),
+        }
+        check_lines = "\n".join(f"{k}={pairs[k]}" for k in sorted(pairs))
+        secret = hmac.new(b"WebAppData", b"123456:TEST_TOKEN", hashlib.sha256).digest()
+        sig = hmac.new(secret, check_lines.encode("utf-8"), hashlib.sha256).hexdigest()
+        pairs["hash"] = sig
+        return urlencode(pairs)
+
+    def test_qr_certificate_verification_and_verify_portal(self):
+        from lib import cert, sheets
+        from api import verify as verify_mod
+
+        sid = "G10A009"
+        amount = "50000"
+        date_text = "2026-12-26"
+        tx_id = "KBZ2026999111"
+
+        pdf_bytes = cert.generate_certificate_pdf(
+            name="Ma Su Myat",
+            amount=amount,
+            date_str=date_text,
+            student_id=sid,
+            tx_id=tx_id,
+        )
+        self.assertIsNotNone(pdf_bytes)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+
+        url = cert.build_verify_url(sid, amount, date_text, tx_id=tx_id, recipient="Ma Su Myat")
+        self.assertIn("/api/verify?", url)
+        self.assertIn(f"sid={sid}", url)
+
+        sig = cert.make_cert_signature(sid, amount, date_text, tx_id)
+        self.assertTrue(cert.verify_cert_signature(sid, amount, date_text, tx_id, sig))
+        # Tampering with amount, student ID, or signature must fail cryptographic verification
+        self.assertFalse(cert.verify_cert_signature(sid, "999999", date_text, tx_id, sig))
+        self.assertFalse(cert.verify_cert_signature("G10A999", amount, date_text, tx_id, sig))
+        self.assertFalse(cert.verify_cert_signature(sid, amount, date_text, tx_id, "0" * 16))
+
+        # Confirmed donation in sheet should report Verified status on portal
+        sheets.append_donation(sid, "Grade 10", "KBZPay", "50000", "50000", date_text, "0900", "09123456789", tx_id, "https://drive.google.com/file/d/abc1234567890/view", "Ma Su Myat", 777111)
+        sheets.confirm_donation(2, "Sayar Khant", confirmed_amount="50000")
+
+        class FakeVerifyHandler(verify_mod.handler):
+            def __init__(self, path: str):
+                self.path = path
+                self.headers = {}
+                self.wfile = io.BytesIO()
+                self.status_code = None
+
+            def send_response(self, code, message=None):
+                self.status_code = code
+
+            def send_header(self, keyword, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+        valid_path = url.replace("https://donate-for-school.vercel.app", "")
+        vh = FakeVerifyHandler(valid_path)
+        vh.do_GET()
+        self.assertEqual(vh.status_code, 200)
+        body_ok = vh.wfile.getvalue().decode("utf-8")
+        self.assertIn("AUTHENTIC SCHOOL CERTIFICATE", body_ok)
+        self.assertIn("Verified in School Ledger (Confirmed)", body_ok)
+        self.assertIn(sid, body_ok)
+
+        # Tampered query returns HTTP 400 and invalid warning
+        import re as _re
+        tampered_path = _re.sub(r"amt=[^&]+", "amt=999999", valid_path)
+        vh_bad = FakeVerifyHandler(tampered_path)
+        vh_bad.do_GET()
+        self.assertEqual(vh_bad.status_code, 400)
+        self.assertIn("INVALID OR TAMPERED CERTIFICATE", vh_bad.wfile.getvalue().decode("utf-8"))
+
+        # Empty query returns 400
+        vh_400 = FakeVerifyHandler("/api/verify")
+        vh_400.do_GET()
+        self.assertEqual(vh_400.status_code, 400)
+
+    def test_phash_anti_edit_cropped_receipt_and_exif_detection(self):
+        from lib import phash, sheets, state
+        from api import index as app
+
+        orig_bytes = self._make_receipt_png(editor_software="Adobe Photoshop 2025")
+        dh, cdh = phash.compute_image_hashes(orig_bytes)
+        self.assertEqual(len(dh), 16)
+        self.assertEqual(len(cdh), 16)
+
+        flags = phash.detect_editor_metadata(orig_bytes)
+        self.assertTrue(any("photoshop" in f.lower() for f in flags), f"Expected Photoshop flag, got {flags}")
+
+        # Crop top status bar + bottom navigation bar and re-save as JPEG (simulating screenshot crop/resave)
+        im = Image.open(io.BytesIO(orig_bytes))
+        cropped = im.crop((0, 35, im.width, im.height - 45))
+        crop_buf = io.BytesIO()
+        cropped.save(crop_buf, format="JPEG", quality=82)
+        cropped_bytes = crop_buf.getvalue()
+
+        res = phash.analyze_receipt_integrity(
+            image_bytes=cropped_bytes,
+            entered_amount="50000",
+            extracted={"amount": "50000", "transaction_id": "NEW_FAKE_TX", "date_time": "2026-12-26 10:00"},
+            known_hashes=[{
+                "student_id": "G10A001",
+                "tx_id": "ORIG_TX_001",
+                "dhash": dh,
+                "center_dhash": cdh,
+            }],
+        )
+        self.assertTrue(res["is_duplicate_image"])
+        self.assertEqual(res["matched_sid"], "G10A001")
+        self.assertLessEqual(res["match_distance"], 8)
+
+        # Save hash into Sheet and verify end-to-end handle_photo blocks cropped duplicate!
+        sheets.save_receipt_hash("G10A001", "ORIG_TX_001", dh, cdh, ", ".join(flags), 777222)
+        self.assertEqual(len(sheets.get_known_receipt_hashes()), 1)
+
+        app.bot = MagicMock()
+        app.bot.get_file.return_value = MagicMock(file_path="photos/cropped.jpg")
+        app.bot.download_file.return_value = cropped_bytes
+        app.bot.send_message.side_effect = lambda cid, txt, **kw: MagicMock(message_id=900)
+
+        uid = 777333
+        state.set_step(uid, "waiting_screenshot")
+        state.update_data(
+            uid,
+            student_id="G10A002",
+            class_name="Grade 10",
+            method="KBZPay",
+            entered_amount="50000",
+            account_name="Sayar Khant",
+            account_number="09123456789",
+        )
+        msg = _make_message(chat_type="private", chat_id=uid, user_id=uid)
+        msg.photo = [MagicMock(file_id="ph_crop", file_size=5000)]
+
+        with patch("api.index.extract_payment_info", return_value={
+            "status": "Success",
+            "amount": "50000",
+            "transaction_id": "FAKE_EDIT_999",
+            "to_account": "09123456789",
+            "from_account": "09777888999",
+            "date_time": "2026-12-26 11:00",
+            "raw_text": "Success 50000",
+        }):
+            app.handle_photo(msg)
+
+        sent_texts = " ".join(str(c[0][1]) for c in app.bot.send_message.call_args_list)
+        self.assertIn("pHash", sent_texts)
+        self.assertIn("ORIG_TX_001", sent_texts)
+        self.assertEqual(sheets.get_pending_donations(), [])
+
+    def test_distributed_kv_redis_state_and_rate_limit(self):
+        from lib import state
+
+        kv_store: dict[str, str] = {}
+
+        def fake_kv_request(*cmd_parts):
+            op = str(cmd_parts[0]).upper()
+            key = str(cmd_parts[1])
+            if op == "GET":
+                return kv_store.get(key)
+            if op == "SET":
+                kv_store[key] = str(cmd_parts[2])
+                return "OK"
+            if op == "DEL":
+                existed = 1 if key in kv_store else 0
+                kv_store.pop(key, None)
+                return existed
+            if op == "TTL":
+                return 12 if key in kv_store else -2
+            if op == "INCR":
+                nxt = int(kv_store.get(key, "0")) + 1
+                kv_store[key] = str(nxt)
+                return nxt
+            if op == "EXPIRE":
+                return 1 if key in kv_store else 0
+            return None
+
+        # Fallback mode when env vars absent
+        with patch.object(state, "_kv_config", return_value=("", "")):
+            self.assertFalse(state.is_distributed_enabled())
+            self.assertEqual(state.backend_name(), "memory_sheets")
+
+        # Distributed mode with Redis/KV REST
+        with patch.object(state, "_kv_config", return_value=("https://kv.example.upstash.io", "kv-token")), \
+             patch.object(state, "_kv_request", side_effect=fake_kv_request), \
+             patch("lib.sheets.save_user_session") as mock_sheet_save, \
+             patch("lib.sheets.load_user_session") as mock_sheet_load:
+            self.assertTrue(state.is_distributed_enabled())
+            self.assertEqual(state.backend_name(), "redis_kv")
+
+            state.set_step(55100, "waiting_amount")
+            state.update_data(55100, student_id="G10K01")
+            state._states.clear()  # Simulate cold serverless container!
+            self.assertEqual(state.get_step(55100), "waiting_amount")
+            self.assertEqual(state.get_data(55100).get("student_id"), "G10K01")
+            mock_sheet_save.assert_not_called()
+            mock_sheet_load.assert_not_called()
+
+            # Distributed TTL rate limit
+            self.assertIsNone(state.check_rate_limit(55100, limit_seconds=15))
+            state.record_submission(55100, limit_seconds=15)
+            state._rate_limits.clear()
+            wait = state.check_rate_limit(55100, limit_seconds=15)
+            self.assertEqual(wait, 12)
+
+            # Distributed strikes
+            self.assertEqual(state.add_strike(-100999, 55100), 1)
+            self.assertEqual(state.add_strike(-100999, 55100), 2)
+            state._strikes.clear()
+            self.assertEqual(state.get_strikes(-100999, 55100), 2)
+            state.reset_strikes(-100999, 55100)
+
+            state.reset(55100)
+            self.assertEqual(state.get_step(55100), "idle")
+
+    def test_homework_zero_cost_guard_reports_and_admin_approval_deletion(self):
+        from lib import moderation, phash, sheets
+        from api import index as app
+
+        hw_cid = -100777888999
+        sheets.register_monitored_chat(hw_cid, "Grade 10 Homework", "supergroup", "active")
+        self.assertTrue(sheets.set_chat_category(hw_cid, "Homework"))
+        self.assertEqual(sheets.get_chat_category(hw_cid), "Homework")
+
+        mod_cfg = sheets.get_chat_mod_settings(hw_cid)
+        self.assertTrue(mod_cfg["homework_mode"])
+        self.assertFalse(mod_cfg["media_lock"])  # Homework groups allow educational media & PDFs
+
+        fake_bot = MagicMock()
+        fake_bot.get_chat_member.return_value = MagicMock(status="member")
+
+        # 1. Clean Homework PDF allowed
+        pdf_msg = _make_message(chat_type="supergroup", chat_id=hw_cid, user_id=777401)
+        pdf_msg.document = MagicMock(file_name="algebra_homework_ch2.pdf", mime_type="application/pdf", file_id="pdf1")
+        ev_pdf = moderation.evaluate_message(fake_bot, pdf_msg)
+        self.assertFalse(ev_pdf["violating"])
+
+        # 2. Generate explicit-looking high skin-tone test image -> flagged by $0-cost CV in Homework mode!
+        skin_bytes = _make_skin_image_bytes(skin=True)
+        skin_dhash, _ = phash.compute_image_hashes(skin_bytes)
+
+        fake_bot.get_file.return_value = MagicMock(file_path="photos/hw_flag.jpg")
+        fake_bot.download_file.return_value = skin_bytes
+
+        img_msg = _make_message(chat_type="supergroup", chat_id=hw_cid, user_id=777402, message_id=8810)
+        img_msg.photo = [MagicMock(file_id="hw_img_f1", file_size=4000)]
+
+        with patch("lib.moderation.check_image_nsfw_cloud") as mock_cloud:
+            ev_img = moderation.evaluate_message(fake_bot, img_msg)
+            mock_cloud.assert_not_called()
+
+        self.assertTrue(ev_img["violating"])
+        self.assertEqual(ev_img["chat_category"], "Homework")
+        self.assertTrue(ev_img["pending_admin_approval"])
+
+        # Enforcement in Homework mode must NOT immediately delete from group — creates Pending report & notifies Admins!
+        moderation.enforce_moderation(fake_bot, img_msg, ev_img)
+        fake_bot.delete_message.assert_not_called()
+        pending_reps = sheets.get_safety_reports(status_filter="Pending")
+        self.assertEqual(len(pending_reps), 1)
+        rid = pending_reps[0]["Report ID"]
+        self.assertEqual(pending_reps[0]["Status"], "Pending")
+        fake_bot.send_photo.assert_called()
+
+        # Admin opens Safety Reports tab and taps rep_del:<rid>
+        app.bot = fake_bot
+        fake_bot.delete_message.reset_mock()
+        fake_bot.edit_message_text.reset_mock()
+
+        app.handle_callback(MagicMock(
+            id="cb_rep0",
+            from_user=_make_user(999001, "Sayar", "Khant", "admin"),
+            message=MagicMock(chat=MagicMock(id=999001, type="private"), message_id=950),
+            data="adm_reports:0",
+        ))
+        self.assertIn(rid, fake_bot.edit_message_text.call_args[0][0])
+
+        app.handle_callback(MagicMock(
+            id="cb_rdel",
+            from_user=_make_user(999001, "Sayar", "Khant", "admin"),
+            message=MagicMock(chat=MagicMock(id=999001, type="private"), message_id=950),
+            data=f"rep_del:{rid}",
+        ))
+        fake_bot.delete_message.assert_called_with(hw_cid, 8810)
+        resolved = sheets.get_safety_report_by_id(rid)
+        self.assertEqual(resolved["Status"], "Removed")
+        self.assertIn(skin_dhash, sheets.get_nsfw_phashes())
+
+        # Create a 2nd Homework report and verify Dismiss keeps the message intact
+        img_msg2 = _make_message(chat_type="supergroup", chat_id=hw_cid, user_id=777403, message_id=8811)
+        img_msg2.photo = [MagicMock(file_id="hw_img_f2", file_size=4000)]
+        ev2 = moderation.evaluate_message(fake_bot, img_msg2)
+        self.assertIn("0-cost pHash", ev2["media_info"]["reason"])  # Learned immediately!
+        moderation.enforce_moderation(fake_bot, img_msg2, ev2)
+        fake_bot.delete_message.reset_mock()
+        rid2 = sheets.get_safety_reports(status_filter="Pending")[0]["Report ID"]
+        app.handle_callback(MagicMock(
+            id="cb_rok",
+            from_user=_make_user(999001, "Sayar", "Khant", "admin"),
+            message=MagicMock(chat=MagicMock(id=999001, type="private"), message_id=951),
+            data=f"rep_ok:{rid2}",
+        ))
+        fake_bot.delete_message.assert_not_called()
+        self.assertEqual(sheets.get_safety_report_by_id(rid2)["Status"], "Dismissed")
+
+    def test_telegram_webapp_initdata_auth_and_actions(self):
+        from lib import sheets
+        from api import webapp as webapp_mod, index as app
+
+        # Seed 1 Confirmed + 1 Pending donation
+        sheets.append_donation("G10W01", "Grade 10", "KBZPay", "40000", "40000", "2026-12-26 09:00", "0900", "09123456789", "TXW01", "https://drive.google.com/file/d/driveid000001/view", "Ma Hnin", 888111)
+        sheets.confirm_donation(2, "Sayar Khant", "40000")
+        sheets.append_donation("G10W02", "Grade 10", "WavePay", "30000", "25000", "2026-12-26 09:15", "0911", "09987654321", "TXW02", "https://drive.google.com/file/d/driveid000002/view", "Ma Hnin", 888111)
+
+        stu_init = self._sign_webapp_init_data({"id": 888111, "first_name": "Ma Hnin", "username": "mahnin"})
+        adm_init = self._sign_webapp_init_data({"id": 999001, "first_name": "Sayar", "last_name": "Khant", "username": "sayar"})
+
+        self.assertIsNotNone(webapp_mod.verify_telegram_init_data(stu_init))
+        self.assertIsNone(webapp_mod.verify_telegram_init_data(stu_init.replace("mahnin", "hacker")))
+        expired_init = self._sign_webapp_init_data({"id": 888111, "first_name": "Ma Hnin"}, auth_date=1000000)
+        self.assertIsNone(webapp_mod.verify_telegram_init_data(expired_init))
+
+        class FakeWebAppHandler(webapp_mod.handler):
+            def __init__(self, path: str, headers: dict, body: bytes = b""):
+                self.path = path
+                self.headers = dict(headers)
+                self.rfile = io.BytesIO(body)
+                if body:
+                    self.headers["Content-Length"] = str(len(body))
+                self.wfile = io.BytesIO()
+                self.status_code = None
+
+            def send_response(self, code, message=None):
+                self.status_code = code
+
+            def send_header(self, keyword, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+        # Unauthenticated API call blocked (403), HTML page loads (200)
+        h_html = FakeWebAppHandler("/api/webapp?mode=admin", {})
+        h_html.do_GET()
+        self.assertEqual(h_html.status_code, 200)
+        self.assertIn("School Assistant Mini App", h_html.wfile.getvalue().decode("utf-8"))
+
+        h_unauth = FakeWebAppHandler("/api/webapp?action=bootstrap", {})
+        h_unauth.do_GET()
+        self.assertEqual(h_unauth.status_code, 403)
+
+        # Student bootstrap gets personal history + QR link + fundraising bars, NOT admin queue
+        h_stu = FakeWebAppHandler("/api/webapp?action=bootstrap", {"X-Telegram-Init-Data": stu_init})
+        h_stu.do_GET()
+        self.assertEqual(h_stu.status_code, 200)
+        s_data = json.loads(h_stu.wfile.getvalue().decode("utf-8"))
+        self.assertFalse(s_data["viewer"]["is_admin"])
+        self.assertEqual(len(s_data["my_donations"]), 2)
+        self.assertEqual(s_data["my_summary"]["confirmed_total_ks"], 40000)
+        self.assertTrue(any("/api/verify?" in d["verify_url"] for d in s_data["my_donations"]))
+        self.assertEqual(s_data["pending_donations"], [])
+        self.assertGreater(len(s_data["progress"]["class_bars"]), 0)
+
+        # Student cannot call POST confirm_donation (403)
+        h_stu_post = FakeWebAppHandler(
+            "/api/webapp",
+            {"X-Telegram-Init-Data": stu_init},
+            json.dumps({"action": "confirm_donation", "row_num": 3}).encode("utf-8"),
+        )
+        h_stu_post.do_POST()
+        self.assertEqual(h_stu_post.status_code, 403)
+
+        # Admin bootstrap sees Pending queue & Drive ID
+        h_adm = FakeWebAppHandler("/api/webapp?action=bootstrap", {"X-Telegram-Init-Data": adm_init})
+        h_adm.do_GET()
+        a_data = json.loads(h_adm.wfile.getvalue().decode("utf-8"))
+        self.assertTrue(a_data["viewer"]["is_admin"])
+        self.assertEqual(len(a_data["pending_donations"]), 1)
+        self.assertEqual(a_data["pending_donations"][0]["drive_file_id"], "driveid000002")
+
+        # Admin 1-Tap Confirm via Mini App POST with edited amount 35000 triggers QR PDF cert!
+        app.bot = MagicMock()
+        app.bot.get_chat.return_value = MagicMock(first_name="Ma Hnin", last_name="")
+        h_adm_post = FakeWebAppHandler(
+            "/api/webapp",
+            {"X-Telegram-Init-Data": adm_init},
+            json.dumps({"action": "confirm_donation", "row_num": 3, "custom_amount": "35000"}).encode("utf-8"),
+        )
+        h_adm_post.do_POST()
+        self.assertEqual(h_adm_post.status_code, 200)
+        p_resp = json.loads(h_adm_post.wfile.getvalue().decode("utf-8"))
+        self.assertTrue(p_resp["ok"])
+        self.assertEqual(sheets.get_donation_by_row(3)["Status"], "Confirmed")
+        self.assertEqual(sheets.get_donation_by_row(3)["Confirmed Amount (Ks)"], "35000")
+        app.bot.send_document.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -128,6 +128,7 @@ CATEGORY_LABELS = {
     "High": "🎓 အထက်တန်း (High)",
     "Schoolwide": "🏫 တစ်ကျောင်းလုံး (Schoolwide)",
     "Teachers": "👩‍🏫 ဆရာ/ဆရာမများ (Teachers)",
+    "Homework": "📚 အိမ်စာအုပ်စု (Homework)",
 }
 
 # ─── Default fallbacks (if Settings sheet is missing) ─────────────────────────

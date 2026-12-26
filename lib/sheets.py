@@ -57,6 +57,8 @@ _CHATS_SHEET = "Monitored Chats"
 _MOD_SETTINGS_SHEET = "Moderation Settings"
 _MOD_LOGS_SHEET = "Moderation Logs"
 _ADMIN_LOGS_SHEET = "Admin Logs"
+_SAFETY_REPORTS_SHEET = "Safety Reports"
+_RECEIPT_HASHES_SHEET = "Receipt Hashes"
 
 _SETTINGS_TTL = 0.25
 _MOD_SETTINGS_TTL = 0.5
@@ -149,8 +151,34 @@ _ADMIN_LOGS_HEADERS = [
     "Details",
     "Result",
 ]
+_SAFETY_REPORTS_HEADERS = [
+    "Report ID",
+    "Timestamp",
+    "Chat ID",
+    "Chat Title",
+    "Category",
+    "User ID",
+    "Username",
+    "Message ID",
+    "Media Type",
+    "File ID",
+    "Image Hash",
+    "Reason",
+    "Status",
+    "Reviewed By",
+    "Reviewed At",
+]
+_RECEIPT_HASHES_HEADERS = [
+    "Timestamp",
+    "Student ID",
+    "Transaction ID",
+    "Full dHash",
+    "Center dHash",
+    "Editor Flags",
+    "Telegram User ID",
+]
 
-CHAT_CATEGORIES = ("Primary", "Middle", "High", "Schoolwide", "Teachers")
+CHAT_CATEGORIES = ("Primary", "Middle", "High", "Schoolwide", "Teachers", "Homework")
 
 DEFAULT_MOD_SETTINGS = {
     "links_admin_only": True,
@@ -354,6 +382,8 @@ def setup_sheets() -> dict:
         (_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS),
         (_MOD_LOGS_SHEET, _MOD_LOGS_HEADERS),
         (_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS),
+        (_SAFETY_REPORTS_SHEET, _SAFETY_REPORTS_HEADERS),
+        (_RECEIPT_HASHES_SHEET, _RECEIPT_HASHES_HEADERS),
     ]
     for t_name, t_hdrs in core_tabs:
         _ensure_tab(t_name, t_hdrs)
@@ -559,6 +589,30 @@ def get_pending_donations() -> list[dict]:
         return pending
     except Exception as e:
         print(f"[sheets] get_pending_donations failed: {e}")
+        return []
+
+
+def get_donations_by_user(user_id: int) -> list[dict]:
+    """Return all donation records belonging to Telegram `user_id` (newest first)."""
+    if not user_id:
+        return []
+    try:
+        ws = get_sheet(_DONATIONS_SHEET)
+        _ensure_donations_n_header(ws)
+        hdr_row, headers, rows = _read_table(ws, "Submitted At", _DONATIONS_HEADERS)
+        if len(rows) <= hdr_row:
+            return []
+        uid_s = str(user_id).strip()
+        mine: list[dict] = []
+        for idx, row in enumerate(rows[hdr_row:], start=hdr_row + 1):
+            if not any(str(c).strip() for c in row):
+                continue
+            rec = _row_to_donation_dict(headers, row, row_num=idx)
+            if str(rec.get("Telegram User ID", "")).strip() == uid_s:
+                mine.append(rec)
+        return mine[::-1]
+    except Exception as e:
+        print(f"[sheets] get_donations_by_user({user_id}) failed: {e}")
         return []
 
 
@@ -4018,6 +4072,99 @@ def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
     )
     decorated.append(_ADMIN_LOGS_SHEET)
 
+    # 9c. Safety Reports Tab (header row 8, data row 9+)
+    ws_sr = _ensure_tab(_SAFETY_REPORTS_SHEET, _SAFETY_REPORTS_HEADERS)
+    sr_recs = _table_records(ws_sr, "Report ID", _SAFETY_REPORTS_HEADERS)
+    sr_data = [[str(r.get(h, "")) for h in _SAFETY_REPORTS_HEADERS] for r in sr_recs]
+    _write_decorated_tab(
+        ss,
+        _SAFETY_REPORTS_SHEET,
+        "🚨 Media & Homework Safety Reports Queue — Safety Reports",
+        [
+            [
+                "⏳ Pending Admin Review",
+                '=COUNTIF(M9:M, "Pending")',
+                "Reports",
+                "",
+                "Awaiting admin approval to remove",
+            ],
+            [
+                "🗑️ Removed by Admin / Auto",
+                '=COUNTIF(M9:M, "Removed")+COUNTIF(M9:M, "Auto-Removed")',
+                "Removed",
+                "",
+                "Inappropriate media deleted",
+            ],
+            [
+                "✅ Safe / Dismissed",
+                '=COUNTIF(M9:M, "Dismissed")',
+                "Dismissed",
+                "",
+                "Cleared safe homework media",
+            ],
+            [
+                "📚 Homework Reports",
+                '=COUNTIF(E9:E, "Homework")',
+                "Reports",
+                "",
+                "0-cost auto check in Homework groups",
+            ],
+        ],
+        _SAFETY_REPORTS_HEADERS,
+        sr_data,
+        theme=_THEME_NAVY,
+        status_col_idx=12,
+        plain_text_cols=(0, 2, 5, 7, 9, 10),
+        chart_builders=[
+            lambda sid: _basic_chart_req(
+                sheet_id=sid,
+                title="Safety Reports Status",
+                chart_type="BAR",
+                row_start=3,
+                row_end=6,
+                domain_col=0,
+                series_specs=[(1, {"red": 0.78, "green": 0.22, "blue": 0.22})],
+                anchor_row=0,
+                anchor_col=6,
+                width=380,
+                height=190,
+                header_count=0,
+            )
+        ],
+    )
+    decorated.append(_SAFETY_REPORTS_SHEET)
+
+    # 9d. Receipt Hashes Tab (header row 6, data row 7+)
+    ws_rh = _ensure_tab(_RECEIPT_HASHES_SHEET, _RECEIPT_HASHES_HEADERS)
+    rh_recs = _table_records(ws_rh, "Timestamp", _RECEIPT_HASHES_HEADERS)
+    rh_data = [[str(r.get(h, "")) for h in _RECEIPT_HASHES_HEADERS] for r in rh_recs]
+    _write_decorated_tab(
+        ss,
+        _RECEIPT_HASHES_SHEET,
+        "🔎 Anti-Edit Perceptual Hashes — Receipt Hashes",
+        [
+            [
+                "🔎 Tracked Receipt Fingerprints",
+                "=COUNTA(A7:A)",
+                "Hashes",
+                "",
+                "64-bit dHash + center-crop hashes",
+            ],
+            [
+                "⚠️ Anti-Edit Warnings",
+                '=COUNTIFS(F7:F, "<>", F7:F, "<>None")',
+                "Warnings",
+                "",
+                "Flagged editor metadata / mismatch",
+            ],
+        ],
+        _RECEIPT_HASHES_HEADERS,
+        rh_data,
+        theme=_THEME_TEAL,
+        plain_text_cols=(2, 3, 4, 6),
+    )
+    decorated.append(_RECEIPT_HASHES_SHEET)
+
     return {
         "decorated": decorated,
         "synced_months": synced_months,
@@ -4048,6 +4195,8 @@ def _sync_and_decorate_internal(
                 _MOD_SETTINGS_SHEET,
                 _MOD_LOGS_SHEET,
                 _ADMIN_LOGS_SHEET,
+                _SAFETY_REPORTS_SHEET,
+                _RECEIPT_HASHES_SHEET,
             ],
         )
     try:
@@ -5236,7 +5385,7 @@ def register_monitored_chat(
 
 
 def set_chat_category(chat_id: int | str, category: str) -> bool:
-    """Assign a broadcast/school category (Primary, Middle, High, Schoolwide, Teachers) to a chat."""
+    """Assign a broadcast/school category (Primary, Middle, High, Schoolwide, Teachers, Homework) to a chat."""
     cid = str(chat_id)
     cat = category.strip()
     try:
@@ -5244,6 +5393,7 @@ def set_chat_category(chat_id: int | str, category: str) -> bool:
         _ensure_chats_category_header(ws)
         hdr_row, _, rows = _read_table(ws, "Chat ID", _CHATS_HEADERS)
         now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
+        ok = False
         for idx, row in enumerate(rows[hdr_row:], start=hdr_row + 1):
             if row and row[0].strip() == cid:
                 title = row[1] if len(row) > 1 else cid
@@ -5254,16 +5404,38 @@ def set_chat_category(chat_id: int | str, category: str) -> bool:
                     range_name=f"A{idx}:F{idx}",
                 )
                 _known_chats_cache[cid] = (title, ctype, status, cat)
-                return True
-        ws.append_row(
-            [cid, f"Chat {cid}", "group", "active", now_str, cat],
-            value_input_option="USER_ENTERED",
-        )
-        _known_chats_cache[cid] = (f"Chat {cid}", "group", "active", cat)
+                ok = True
+                break
+        if not ok:
+            ws.append_row(
+                [cid, f"Chat {cid}", "group", "active", now_str, cat],
+                value_input_option="USER_ENTERED",
+            )
+            _known_chats_cache[cid] = (f"Chat {cid}", "group", "active", cat)
+        if cat.lower() == "homework":
+            update_chat_mod_settings(cid, homework_mode=True, media_lock=False, nude_proof=True)
         return True
     except Exception as e:
         print(f"[sheets] set_chat_category failed: {e}")
         return False
+
+
+def get_chat_category(chat_id: int | str) -> str:
+    """Return configured Category for chat_id ('Primary', 'Homework', etc.) or ''."""
+    cid = str(chat_id)
+    cached = _known_chats_cache.get(cid)
+    if cached and len(cached) > 3 and cached[3]:
+        return str(cached[3]).strip()
+    try:
+        for c in get_monitored_chats(active_only=False):
+            if str(c.get("Chat ID", "")).strip() == cid:
+                cat = str(c.get("Category", "")).strip()
+                if cached:
+                    _known_chats_cache[cid] = (cached[0], cached[1], cached[2], cat)
+                return cat
+    except Exception:
+        pass
+    return ""
 
 
 def remove_monitored_chat(chat_id: int | str) -> bool:
@@ -5525,3 +5697,216 @@ def get_recent_admin_logs(limit: int = 12) -> list[dict]:
     except Exception as e:
         print(f"[sheets] get_recent_admin_logs failed: {e}")
         return []
+
+
+# ─── Safety Reports Queue & Anti-Edit Hashes ──────────────────────────────────
+
+
+def create_safety_report(
+    chat_id: int,
+    chat_title: str,
+    category: str,
+    user_id: int | None,
+    username: str,
+    message_id: int,
+    media_type: str,
+    file_id: str,
+    image_hash: str,
+    reason: str,
+    status: str = "Pending",
+) -> str:
+    """Create a safety report row in Safety Reports and return its short Report ID."""
+    import uuid
+    now_mmt = _mmt_now()
+    rid = f"R{now_mmt.strftime('%m%d')}{uuid.uuid4().hex[:5].upper()}"
+    ts = now_mmt.strftime("%Y-%m-%d %I:%M:%S %p MMT")
+    try:
+        ws = _ensure_tab(_SAFETY_REPORTS_SHEET, _SAFETY_REPORTS_HEADERS)
+        ws.append_row(
+            [
+                rid,
+                ts,
+                str(chat_id),
+                (chat_title or str(chat_id))[:80],
+                category or "General",
+                str(user_id or ""),
+                username or "",
+                str(message_id),
+                media_type or "media",
+                file_id or "",
+                image_hash or "",
+                (reason or "")[:180],
+                status,
+                "",
+                "",
+            ],
+            value_input_option="USER_ENTERED",
+        )
+    except Exception as e:
+        print(f"[sheets] create_safety_report failed: {e}")
+    return rid
+
+
+def get_safety_reports(
+    status_filter: str | None = None, limit: int = 30
+) -> list[dict]:
+    """Return safety report rows (newest first), optionally filtered by Status."""
+    try:
+        ws = _ensure_tab(_SAFETY_REPORTS_SHEET, _SAFETY_REPORTS_HEADERS)
+        records = _table_records(ws, "Report ID", _SAFETY_REPORTS_HEADERS)
+        out = []
+        target = (status_filter or "").strip().lower()
+        for r in records:
+            if not str(r.get("Report ID", "")).strip():
+                continue
+            st = str(r.get("Status", "")).strip().lower()
+            if target and st != target:
+                continue
+            out.append(r)
+        return out[::-1][:limit]
+    except Exception as e:
+        print(f"[sheets] get_safety_reports failed: {e}")
+        return []
+
+
+def get_safety_report_by_id(report_id: str) -> dict | None:
+    """Return single report dict matching `report_id`, or None."""
+    target = (report_id or "").strip().upper()
+    if not target:
+        return None
+    try:
+        ws = _ensure_tab(_SAFETY_REPORTS_SHEET, _SAFETY_REPORTS_HEADERS)
+        hdr_row, headers, rows = _read_table(ws, "Report ID", _SAFETY_REPORTS_HEADERS)
+        for idx, row in enumerate(rows[hdr_row:], start=hdr_row + 1):
+            if row and str(row[0]).strip().upper() == target:
+                rec = {h: (row[i] if i < len(row) else "") for i, h in enumerate(headers)}
+                rec["row_num"] = idx
+                return rec
+    except Exception as e:
+        print(f"[sheets] get_safety_report_by_id({report_id}) failed: {e}")
+    return None
+
+
+def resolve_safety_report(
+    report_id: str, new_status: str, admin_name: str
+) -> dict | None:
+    """Update Status, Reviewed By, Reviewed At on a Safety Reports row."""
+    target = (report_id or "").strip().upper()
+    if not target:
+        return None
+    try:
+        ws = _ensure_tab(_SAFETY_REPORTS_SHEET, _SAFETY_REPORTS_HEADERS)
+        hdr_row, headers, rows = _read_table(ws, "Report ID", _SAFETY_REPORTS_HEADERS)
+        now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
+        for idx, row in enumerate(rows[hdr_row:], start=hdr_row + 1):
+            if row and str(row[0]).strip().upper() == target:
+                r_list = list(row)
+                while len(r_list) < len(_SAFETY_REPORTS_HEADERS):
+                    r_list.append("")
+                r_list[12] = new_status
+                r_list[13] = admin_name
+                r_list[14] = now_str
+                ws.update(values=[r_list], range_name=f"A{idx}:O{idx}", value_input_option="USER_ENTERED")
+                return {h: (r_list[i] if i < len(r_list) else "") for i, h in enumerate(_SAFETY_REPORTS_HEADERS)}
+    except Exception as e:
+        print(f"[sheets] resolve_safety_report({report_id}) failed: {e}")
+    return None
+
+
+def get_nsfw_phashes() -> set[str]:
+    """Return known admin-confirmed NSFW 64-bit dHashes for $0-cost instant re-upload blocking."""
+    from lib import state
+    if state.is_distributed_enabled():
+        cached = state.kv_get_json("mod:nsfw_phashes")
+        if isinstance(cached, list):
+            return {str(h).strip().lower() for h in cached if h}
+    raw = get_setting("mod_nsfw_phashes", "")
+    hashes = {h.strip().lower() for h in raw.split(",") if h.strip()}
+    if state.is_distributed_enabled() and hashes:
+        state.kv_set_json("mod:nsfw_phashes", sorted(hashes), ex=86400)
+    return hashes
+
+
+def add_nsfw_phash(dhash: str):
+    """Persist an admin-confirmed NSFW perceptual hash at $0 cost."""
+    h = (dhash or "").strip().lower()
+    if not h or len(h) < 8:
+        return
+    hashes = get_nsfw_phashes()
+    if h not in hashes:
+        hashes.add(h)
+        sorted_h = sorted(hashes)[-100:]
+        set_setting("mod_nsfw_phashes", ", ".join(sorted_h))
+        from lib import state
+        if state.is_distributed_enabled():
+            state.kv_set_json("mod:nsfw_phashes", sorted_h, ex=86400)
+
+
+def get_known_receipt_hashes() -> list[dict]:
+    """Return recent receipt perceptual hashes for anti-duplicate/anti-crop screening."""
+    from lib import state
+    if state.is_distributed_enabled():
+        kv_list = state.kv_get_json("don:receipt_phashes")
+        if isinstance(kv_list, list):
+            return kv_list
+    try:
+        ws = _ensure_tab(_RECEIPT_HASHES_SHEET, _RECEIPT_HASHES_HEADERS)
+        recs = _table_records(ws, "Timestamp", _RECEIPT_HASHES_HEADERS)
+        out = [
+            {
+                "student_id": r.get("Student ID", ""),
+                "tx_id": r.get("Transaction ID", ""),
+                "dhash": r.get("Full dHash", ""),
+                "center_dhash": r.get("Center dHash", ""),
+            }
+            for r in recs
+            if r.get("Full dHash")
+        ]
+        if state.is_distributed_enabled() and out:
+            state.kv_set_json("don:receipt_phashes", out[-500:], ex=86400)
+        return out
+    except Exception:
+        return []
+
+
+def save_receipt_hash(
+    student_id: str,
+    tx_id: str,
+    dhash: str,
+    center_dhash: str,
+    edit_flags: str,
+    user_id: int,
+):
+    """Save receipt perceptual hash to Receipt Hashes sheet & Redis KV."""
+    if not dhash:
+        return
+    ts = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
+    try:
+        ws = _ensure_tab(_RECEIPT_HASHES_SHEET, _RECEIPT_HASHES_HEADERS)
+        ws.append_row(
+            [
+                ts,
+                student_id or "",
+                tx_id or "",
+                dhash,
+                center_dhash or dhash,
+                edit_flags or "None",
+                str(user_id or ""),
+            ],
+            value_input_option="USER_ENTERED",
+        )
+    except Exception as e:
+        print(f"[sheets] save_receipt_hash failed: {e}")
+    from lib import state
+    if state.is_distributed_enabled():
+        cur = state.kv_get_json("don:receipt_phashes")
+        lst = cur if isinstance(cur, list) else []
+        lst.append(
+            {
+                "student_id": student_id or "",
+                "tx_id": tx_id or "",
+                "dhash": dhash,
+                "center_dhash": center_dhash or dhash,
+            }
+        )
+        state.kv_set_json("don:receipt_phashes", lst[-500:], ex=86400)

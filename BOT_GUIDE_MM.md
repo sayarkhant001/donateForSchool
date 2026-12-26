@@ -141,3 +141,31 @@ Private DM တွင် `/admin` ပို့၍ဖြစ်စေ `/start` အ�
 2. **➕ Group ထည့်မည် (Admin အလိုအလျောက်)** (သို့) **📢 Channel ထည့်မည် (Admin အလိုအလျောက်)** ကို နှိပ်၍ ကျောင်း Group/Channel ကို ရွေးချယ်ပါ (`Delete Messages` + `Restrict Members` / `Post Messages` ခွင့်ပြုချက်များ အလိုအလျောက် ရွေးချယ်ပြီးသား ဖြစ်သည်)။
 3. ထည့်ပြီးသည်နှင့် Admin DM သို့ ပေါ်လာသော ကတ်တွင် အုပ်စု (`မူလတန်း` / `အလယ်တန်း` / `အထက်တန်း` / `တစ်ကျောင်းလုံး` / `ဆရာ/ဆရာမများ`) ကို တစ်ချက်နှိပ် ရွေးချယ်လိုက်ရုံဖြင့် အဆင်သင့် ဖြစ်ပါပြီ။
 4. Bot ထည့်ပြီးသား Group/Channel များကိုပါ စာရင်းသွင်းလိုပါက **🔗 ရှိပြီးသား Chat စာရင်းသွင်းမည်** ကို နှိပ်ပြီး Post ၁ ခု Forward လုပ်ခြင်း (သို့) `@username` / `-100...` ID ပို့ခြင်းဖြင့် ချက်ချင်း စာရင်းသွင်းနိုင်သည်။
+
+---
+
+## ၁၀။ International-Level Upgrade များ (အသစ်ထည့်သွင်းထားသော စနစ်များ)
+
+### ၁။ 🔍 QR Code ဂုဏ်ပြုလက်မှတ် စစ်ဆေးရေး စနစ် (`api/verify.py`)
+- Admin အတည်ပြုပြီး ထုတ်ပေးသော PDF ဂုဏ်ပြုလက်မှတ်တိုင်း၏ ညာဘက်အောက်ခြေတွင် **HMAC-SHA256 Digital Signature** ပါဝင်သော **QR Code** တစ်ခု အလိုအလျောက် ထည့်သွင်းပေးသည်။
+- မည်သူမဆို QR Code ကို Scan ဖတ်လိုက်ရုံဖြင့် `/api/verify` Web Page ပေါ်တွင် ကျောင်းသား ID၊ လှူဒါန်းငွေပမာဏ၊ TX ID၊ ရက်စွဲနှင့် စစ်မှန်ကြောင်း (`Verified Official Certificate`) ကို တိုက်ရိုက် စစ်ဆေးနိုင်ပြီး ပမာဏ/နာမည် ပြင်ဆင်အတုလုပ်ခြင်းကို တားဆီးနိုင်သည်။
+
+### ၂။ 🛡️ Perceptual Image Hashing (`pHash` / `dHash`) + Anti-Edit OCR Check (`lib/phash.py`)
+**အလုပ်လုပ်ပုံ အသေးစိတ် -**
+1. **SHA256 နှင့် မတူညီပုံ:** ပုံမှန် File Hash (MD5/SHA256) သည် Screenshot ကို 1 Pixel မျှ Crop (ဖြတ်တောက်) လိုက်ရုံ သို့မဟုတ် Messenger/Telegram မှ Re-save လုပ်လိုက်ရုံဖြင့် တန်ဖိုး လုံးဝ ပြောင်းသွားသဖြင့် ပုံဟောင်း ထပ်တင်ခြင်းကို မမိနိုင်ပါ။
+2. **64-bit Full + Center-Crop `dHash`:** System သည် ပြေစာပုံကို Grayscale `9×8` Grid နှင့် Center-Crop (အပေါ်/အောက် Status Bar & Nav Bar ဖြတ်ထုတ်ထားသော အလယ် ၇၀% အပိုင်း) `9×8` Grid နှစ်မျိုးလုံးဖြင့် adjacent pixel intensity နှိုင်းယှဉ်၍ 64-bit fingerprint တွက်ချက်သည်။
+3. **Hamming Distance စစ်ဆေးခြင်း:** `Receipt Hashes` Google Sheet ထဲရှိ ယခင်ပြေစာများနှင့် Binary bits ကွာဟချက် (`Hamming Distance`) **≤ 8 bits (Full) / ≤ 7 bits (Center-Crop)** အတွင်း တူညီနေပါက TX ID ကို ဖုံးအုပ်/Crop လုပ်၍ ထပ်တင်သော မိတ္တူပုံအဖြစ် ချက်ချင်း ပိတ်ပင်သည်။
+4. **EXIF/PNG Editor Signature Detection:** Adobe Photoshop, Canva, PicsArt, GIMP, Snapseed, Pixellab စသည့် Photo Editor Software Metadata Tag များနှင့် 7 ရက်ထက် ဟောင်းနေသော ရက်စွဲ/TX mismatch များကို ဖမ်းယူပြီး Admin စိစစ်ကတ်တွင် **Anti-Edit Flag** သတိပေးချက် ပြသပေးသည်။
+
+### ၃။ 📱 In-Bot Telegram Mini App Dashboard (`api/webapp.py`)
+- Bot Welcome Card နှင့် Admin Panel အောက်ရှိ **📱 Dashboard (Mini App)** / **📱 Admin WebApp** ခလုတ်မှတစ်ဆင့် Telegram Inside WebApp ကို တိုက်ရိုက် ဖွင့်နိုင်သည် (`initData` HMAC-SHA256 ဖြင့် လုံခြုံစွာ Sign-In ဝင်သည်)။
+- **ကျောင်းသား/မိဘများ:** မိမိ၏ လှူဒါန်းမှု History၊ Status၊ QR Verify Link နှင့် ကျောင်း/တန်းခွဲ Fundraising Progress Bar များကို ကြည့်ရှုနိုင်သည်။
+- **Admin များ:** Pending Receipt Screenshot များကို **Zoom ဆွဲကြည့်၍** Entered vs OCR ဘေးချင်းယှဉ် 1-Tap Confirm/Reject လုပ်နိုင်သည့်အပြင် Homework Safety Reports များကို Media Preview + **Approve Delete / Dismiss** တစ်ချက်တည်း ဆောင်ရွက်နိုင်သည်။
+
+### ၄။ ⚡ Ultra-Fast Distributed State — Vercel KV / Upstash Redis (`lib/state.py`)
+- Vercel Dashboard တွင် Upstash Redis (`KV_REST_API_URL` / `KV_REST_API_TOKEN` သို့မဟုတ် `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`) ချိတ်ဆက်ထားပါက User Conversation State နှင့် Atomic Rate Limiting (`SET NX EX`) ကို `< 10 ms` အတွင်း REST API ဖြင့် တိုက်ရိုက် သိမ်းဆည်း/ဖတ်ရှုပေးသည်။ Environment Variables မထည့်ရသေးပါက RAM + Google Sheets `Users` Fallback ဖြင့် အလိုအလျောက် ဆက်လက်အလုပ်လုပ်သည်။
+
+### ၅။ 📚 Homework အုပ်စု $0-Cost Media Guard နှင့် 🚨 Safety Reports စနစ်
+- Group Category ထဲတွင် **📚 အိမ်စာအုပ်စု (Homework)** အမျိုးအစား အသစ် ပါဝင်လာပြီး ကျောင်းသားများ PDF နှင့် အိမ်စာဓာတ်ပုံများ ပေးပို့ခွင့် ရှိသည်။
+- Homework Group အတွင်းရှိ ပုံ/Sticker များကို API ကုန်ကျစရိတ် **$0** (`mod_nsfw_phashes` Blocklist + Pillow Skin/NSFW Heuristic) ဖြင့် Real-time စစ်ဆေးပြီး မသင့်လျော်ဟု ယူဆပါက **Group ထဲမှ ချက်ချင်း မဖျက်ဘဲ** Google Sheets `Safety Reports` Tab နှင့် Admin DM ထံ Preview ပုံ + **🗑️ အဖွဲ့ထဲမှ ဖျက်မည် / ✅ ပြဿနာမရှိ** ခလုတ်များ ပို့ပေးသည်။ Admin မှ ဖျက်ရန် အတည်ပြုမှသာ Group ထဲမှ ဖျက်ပေးပြီး နောင်အတွက် `pHash` ကို အလိုအလျောက် သင်ယူထားမည် ဖြစ်သည်။
+- **🚨 သတင်းပို့ချက်များ (Reports)** Tab မှတစ်ဆင့် Admin များသည် ပွင့်နေသော/စစ်ဆေးပြီးသော Report မှတ်တမ်းအားလုံးကို ကြည့်ရှု စီမံနိုင်သည်။

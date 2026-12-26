@@ -32,7 +32,7 @@ import requests
 import telebot
 from PIL import Image
 
-from lib import config, messages as MSG, security, sheets, state
+from lib import config, messages as MSG, phash, security, sheets, state
 
 # ─── Rate-limited chat warning cooldowns ──────────────────────────────────────
 # { (chat_id, user_id): last_warn_ts }
@@ -836,47 +836,86 @@ def _pick_inspectable_file_id(message: telebot.types.Message) -> tuple[str | Non
     return None, ""
 
 
-def detect_nsfw_media(
+def _inspect_media_detail(
     bot: telebot.TeleBot,
     message: telebot.types.Message,
     settings: dict,
     sender_is_admin: bool = False,
-) -> tuple[bool, str, str]:
+    chat_category: str = "",
+) -> dict:
     """
     Inspect message media (photo, video, GIF, video_note, sticker, document).
-    Returns (is_violating, category, reason).
+    In Homework category groups, performs strictly $0-cost checks (pHash blocklist + Pillow CV)
+    and flags inappropriate items for Admin approval instead of auto-deleting blindly.
     """
+    clean = {
+        "violating": False,
+        "category": "",
+        "reason": "",
+        "file_id": "",
+        "media_kind": "",
+        "dhash": "",
+        "pending_admin_approval": False,
+    }
     has_media = any(
         getattr(message, attr, None)
         for attr in ("photo", "video", "animation", "video_note", "sticker", "document")
     )
     if not has_media:
-        return False, "", ""
+        return clean
 
-    # 1. Strict Media Lock mode (blocks all non-admin media)
-    if settings.get("media_lock") and not sender_is_admin:
-        return True, "media_lock", "Media sharing locked to admins only"
+    is_homework_cat = str(chat_category or "").strip().lower() == "homework"
+
+    # 1. Strict Media Lock mode (blocks non-admin media in locked chats, never in Homework)
+    if settings.get("media_lock") and not sender_is_admin and not is_homework_cat:
+        clean.update({"violating": True, "category": "media_lock", "reason": "Media sharing locked to admins only"})
+        return clean
 
     if not settings.get("nude_proof", True):
-        return False, "", ""
+        return clean
 
     # 2. Metadata checks (filename, sticker set name)
     doc = getattr(message, "document", None)
     if doc and getattr(doc, "file_name", None):
         if _MEDIA_NAME_NSFW_RE.search(doc.file_name):
-            return True, "nsfw_media", f"Unsafe document filename ({doc.file_name[:50]})"
+            clean.update({
+                "violating": True,
+                "category": "nsfw_media",
+                "reason": f"Unsafe document filename ({doc.file_name[:50]})",
+                "file_id": getattr(doc, "file_id", "") or "",
+                "media_kind": "document",
+                "pending_admin_approval": is_homework_cat,
+            })
+            return clean
 
     sticker = getattr(message, "sticker", None)
     if sticker and getattr(sticker, "set_name", None):
         if _MEDIA_NAME_NSFW_RE.search(sticker.set_name):
-            return True, "nsfw_media", f"Unsafe sticker pack ({sticker.set_name[:50]})"
+            clean.update({
+                "violating": True,
+                "category": "nsfw_media",
+                "reason": f"Unsafe sticker pack ({sticker.set_name[:50]})",
+                "file_id": getattr(sticker, "file_id", "") or "",
+                "media_kind": "sticker",
+                "pending_admin_approval": is_homework_cat,
+            })
+            return clean
 
     # Non-admins shouldn't send hidden spoiler media in a K-12 group
     if not sender_is_admin and getattr(message, "has_media_spoiler", False):
-        return True, "nsfw_media", "Spoiler-masked media is disabled in K-12 chats"
+        fid, mk = _pick_inspectable_file_id(message)
+        clean.update({
+            "violating": True,
+            "category": "nsfw_media",
+            "reason": "Spoiler-masked media flagged in K-12 chat",
+            "file_id": fid or "",
+            "media_kind": mk or "photo",
+            "pending_admin_approval": is_homework_cat,
+        })
+        return clean
 
     # In Homework Mode, allow PDF & school document files (unless image or unsafe filename)
-    homework_mode = bool(settings.get("homework_mode", False))
+    homework_mode = bool(settings.get("homework_mode", False)) or is_homework_cat
     if homework_mode and doc is not None:
         mime = (getattr(doc, "mime_type", "") or "").lower()
         fname = (getattr(doc, "file_name", "") or "").lower()
@@ -890,38 +929,79 @@ def detect_nsfw_media(
             or fname.endswith((".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".txt"))
         )
         if is_school_doc:
-            return False, "", ""
+            return clean
 
-    # 3. Pixel / Vision check for non-admin media (or high-confidence cloud AI for any)
+    # 3. Pixel / pHash / Optional Vision check
     file_id, media_kind = _pick_inspectable_file_id(message)
     if not file_id:
-        return False, "", ""
+        return clean
 
     try:
         file_info = bot.get_file(file_id)
         image_bytes = bot.download_file(file_info.file_path)
     except Exception as e:
         print(f"[moderation] download media ({media_kind}) failed: {e}")
-        return False, "", ""
+        return clean
 
-    cloud_res = check_image_nsfw_cloud(image_bytes)
-    if cloud_res is not None:
-        if cloud_res["is_nsfw"]:
-            return True, "nsfw_media", cloud_res["reason"]
-        # Cloud AI cleared it cleanly
-        return False, "", ""
+    img_dhash, _ = phash.compute_image_hashes(image_bytes)
+    if img_dhash and not sender_is_admin:
+        for known_bad in sheets.get_nsfw_phashes():
+            if phash.hamming_distance(img_dhash, known_bad) <= 7:
+                clean.update({
+                    "violating": True,
+                    "category": "nsfw_media",
+                    "reason": f"Matched blocked NSFW media hash ({media_kind}, 0-cost pHash)",
+                    "file_id": file_id,
+                    "media_kind": media_kind,
+                    "dhash": img_dhash,
+                    "pending_admin_approval": is_homework_cat,
+                })
+                return clean
 
-    # Built-in Pillow local skin-exposure analyzer (applied to non-admins)
+    # Strictly $0-cost inside Homework category groups (no paid cloud APIs on student homework)
+    if not is_homework_cat:
+        cloud_res = check_image_nsfw_cloud(image_bytes)
+        if cloud_res is not None:
+            if cloud_res["is_nsfw"]:
+                clean.update({
+                    "violating": True,
+                    "category": "nsfw_media",
+                    "reason": cloud_res["reason"],
+                    "file_id": file_id,
+                    "media_kind": media_kind,
+                    "dhash": img_dhash,
+                    "pending_admin_approval": False,
+                })
+                return clean
+            return clean
+
+    # Built-in 0-cost Pillow local skin-exposure analyzer
     if not sender_is_admin:
         heur = analyze_image_nudity_heuristic(image_bytes, homework_mode=homework_mode)
         if heur["is_nsfw_suspect"]:
-            return (
-                True,
-                "nsfw_media",
-                f"High skin-exposure media detected ({media_kind}, skin={heur['skin_ratio']}, center={heur['center_skin_ratio']})",
-            )
+            clean.update({
+                "violating": True,
+                "category": "nsfw_media",
+                "reason": f"0-cost auto screen flagged {media_kind} (skin={heur['skin_ratio']}, center={heur['center_skin_ratio']})",
+                "file_id": file_id,
+                "media_kind": media_kind,
+                "dhash": img_dhash,
+                "pending_admin_approval": is_homework_cat,
+            })
+            return clean
 
-    return False, "", ""
+    return clean
+
+
+def detect_nsfw_media(
+    bot: telebot.TeleBot,
+    message: telebot.types.Message,
+    settings: dict,
+    sender_is_admin: bool = False,
+) -> tuple[bool, str, str]:
+    """Backwards-compatible 3-tuple wrapper around _inspect_media_detail."""
+    det = _inspect_media_detail(bot, message, settings, sender_is_admin=sender_is_admin)
+    return det["violating"], det["category"], det["reason"]
 
 
 # ─── Orchestration & Enforcement ──────────────────────────────────────────────
@@ -936,6 +1016,9 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
         'reason': str,
         'sender_is_admin': bool,
         'settings': dict,
+        'chat_category': str,
+        'pending_admin_approval': bool,
+        'media_info': dict,
       }
     """
     chat_id = message.chat.id
@@ -946,9 +1029,19 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
     from_user = getattr(message, "from_user", None)
     bot_id = security.get_bot_id(bot)
     if from_user and bot_id and from_user.id == bot_id:
-        return {"violating": False, "category": "", "reason": "", "sender_is_admin": True, "settings": {}}
+        return {
+            "violating": False,
+            "category": "",
+            "reason": "",
+            "sender_is_admin": True,
+            "settings": {},
+            "chat_category": "",
+            "pending_admin_approval": False,
+            "media_info": {},
+        }
 
     sheets.register_monitored_chat(chat_id, chat_title, chat_type, "active")
+    chat_category = sheets.get_chat_category(chat_id)
     settings = sheets.get_chat_mod_settings(chat_id)
     sender_is_admin = security.is_chat_admin(bot, chat_id, message=message)
 
@@ -962,6 +1055,9 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
                 "reason": f"Non-admin link blocked ({detail})",
                 "sender_is_admin": False,
                 "settings": settings,
+                "chat_category": chat_category,
+                "pending_admin_approval": False,
+                "media_info": {},
             }
 
     # 2. Text / Caption / Quote / Poll bilingual harassment & NSFW text check
@@ -993,12 +1089,14 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
                     "reason": reason,
                     "sender_is_admin": False,
                     "settings": settings,
+                    "chat_category": chat_category,
+                    "pending_admin_approval": False,
+                    "media_info": {},
                 }
         elif combined_text and sender_is_admin:
             # Allow admins to run moderation management/test commands containing target terms
             cmd_head = combined_text.lstrip().split()[0].split("@")[0].lower() if combined_text.strip() else ""
             if cmd_head not in ("/banword", "/unbanword", "/allowword", "/unallowword", "/test_mod"):
-                # Even in channels/admin posts, block unambiguous explicit NSFW terms
                 allowed_words = sheets.get_custom_allowed_words()
                 hit, cat, reason = detect_violating_text(
                     combined_text, custom_words=None, allowed_words=allowed_words, use_cloud_ai=False
@@ -1010,19 +1108,29 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
                         "reason": reason,
                         "sender_is_admin": True,
                         "settings": settings,
+                        "chat_category": chat_category,
+                        "pending_admin_approval": False,
+                        "media_info": {},
                     }
 
-    # 3. Nude-proof media check
-    hit_media, media_cat, media_reason = detect_nsfw_media(
-        bot, message, settings, sender_is_admin=sender_is_admin
+    # 3. Nude-proof media check (0-cost in Homework groups with deferred Admin approval!)
+    media_det = _inspect_media_detail(
+        bot,
+        message,
+        settings,
+        sender_is_admin=sender_is_admin,
+        chat_category=chat_category,
     )
-    if hit_media:
+    if media_det["violating"]:
         return {
             "violating": True,
-            "category": media_cat,
-            "reason": media_reason,
+            "category": media_det["category"],
+            "reason": media_det["reason"],
             "sender_is_admin": sender_is_admin,
             "settings": settings,
+            "chat_category": chat_category,
+            "pending_admin_approval": media_det["pending_admin_approval"],
+            "media_info": media_det,
         }
 
     return {
@@ -1031,6 +1139,9 @@ def evaluate_message(bot: telebot.TeleBot, message: telebot.types.Message) -> di
         "reason": "",
         "sender_is_admin": sender_is_admin,
         "settings": settings,
+        "chat_category": chat_category,
+        "pending_admin_approval": False,
+        "media_info": {},
     }
 
 
@@ -1048,9 +1159,23 @@ def _format_user_mention(message: telebot.types.Message) -> tuple[int | None, st
     return None, "Unknown", "Member"
 
 
+def _admin_recipient_ids() -> set[int]:
+    """Gather all ENV SUPER_ADMIN IDs + active sheet Admin IDs."""
+    ids: set[int] = set(config.ADMIN_IDS)
+    try:
+        for adm in sheets.get_admins(active_only=True):
+            uid_s = str(adm.get("Admin User ID", "")).strip()
+            if uid_s.lstrip("-").isdigit():
+                ids.add(int(uid_s))
+    except Exception:
+        pass
+    return ids
+
+
 def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eval_result: dict) -> bool:
     """
-    Execute deletion, strike tracking, optional mute, chat warning, and admin logging.
+    Execute deletion or Homework-group deferred Admin-approval reporting, strike tracking,
+    optional mute, chat warning, Safety Reports creation, and admin alerts.
     Returns True if the message was acted upon.
     """
     if not eval_result.get("violating"):
@@ -1062,10 +1187,69 @@ def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eva
     category = eval_result["category"]
     reason = eval_result["reason"]
     settings = eval_result.get("settings") or sheets.get_chat_mod_settings(chat_id)
+    chat_cat = eval_result.get("chat_category") or sheets.get_chat_category(chat_id) or "General"
+    media_info = eval_result.get("media_info") or {}
+    pending_approval = bool(eval_result.get("pending_admin_approval"))
 
     uid, uname, mention = _format_user_mention(message)
 
-    # 1. Delete violating message
+    # Homework group suspected NSFW media -> Report to Admin FIRST; Admin approves deletion!
+    if pending_approval and category == "nsfw_media":
+        fid = media_info.get("file_id", "")
+        mk = media_info.get("media_kind", "media")
+        dhash = media_info.get("dhash", "")
+        rid = sheets.create_safety_report(
+            chat_id=chat_id,
+            chat_title=chat_title,
+            category=chat_cat,
+            user_id=uid,
+            username=uname,
+            message_id=message.message_id,
+            media_type=mk,
+            file_id=fid,
+            image_hash=dhash,
+            reason=reason,
+            status="Pending",
+        )
+        sheets.log_moderation_event(
+            chat_id=chat_id,
+            chat_title=chat_title,
+            user_id=uid,
+            username=uname,
+            category=category,
+            action=f"reported_pending:{rid}",
+            reason=reason,
+            snippet=f"[{mk}] msg:{message.message_id}",
+        )
+        alert = (
+            f"🚨 <b>Homework Group Media သံသယ သတင်းပို့ချက် ({rid})</b>\n"
+            f"─────────────────────\n"
+            f"💬 Group: <b>{html.escape(chat_title)}</b> (<code>{chat_id}</code>)\n"
+            f"👤 ပေးပို့သူ: {html.escape(uname)} (<code>{uid or 'unknown'}</code>)\n"
+            f"📎 Media: <code>{html.escape(mk)}</code> | Msg ID: <code>{message.message_id}</code>\n"
+            f"📝 အကြောင်းရင်း: {html.escape(reason)}\n\n"
+            f"Admin မှ အတည်ပြုပေးပါက ဤ Media ကို Group ထဲမှ ချက်ချင်း ဖျက်သိမ်းပေးပါမည် 👇"
+        )
+        kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            telebot.types.InlineKeyboardButton("🗑️ ဖျက်သိမ်းရန် အတည်ပြုမည် (Delete Media)", callback_data=f"rep_del:{rid}"),
+            telebot.types.InlineKeyboardButton("✅ ဘေးကင်းသည် (Dismiss)", callback_data=f"rep_ok:{rid}"),
+        )
+        for admin_id in _admin_recipient_ids():
+            if admin_id != chat_id:
+                try:
+                    if fid and mk in ("photo", "image_doc", "animation_thumb", "video_thumb", "sticker_thumb"):
+                        bot.send_photo(admin_id, fid, caption=alert, parse_mode="HTML", reply_markup=kb)
+                    else:
+                        bot.send_message(admin_id, alert, parse_mode="HTML", reply_markup=kb)
+                except Exception:
+                    try:
+                        bot.send_message(admin_id, alert, parse_mode="HTML", reply_markup=kb)
+                    except Exception:
+                        pass
+        return True
+
+    # 1. Delete violating message immediately (non-Homework or explicit text/links)
     deleted = False
     try:
         bot.delete_message(chat_id, message.message_id)
@@ -1130,7 +1314,7 @@ def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eva
             except Exception as e:
                 print(f"[moderation] send warning failed in {chat_id}: {e}")
 
-    # 5. Audit log to Google Sheets
+    # 5. Audit log to Google Sheets (+ record media removals in Safety Reports)
     snippet = (getattr(message, "text", None) or getattr(message, "caption", None) or f"[{category}]")
     action_str = ", ".join(action_notes)
     sheets.log_moderation_event(
@@ -1144,7 +1328,25 @@ def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eva
         snippet=snippet,
     )
 
-    # 6. Notify school super-admins in Burmese on NSFW or mute events
+    rid = ""
+    if category in ("nsfw_media", "nsfw_text"):
+        rid = sheets.create_safety_report(
+            chat_id=chat_id,
+            chat_title=chat_title,
+            category=chat_cat,
+            user_id=uid,
+            username=uname,
+            message_id=message.message_id,
+            media_type=media_info.get("media_kind", category),
+            file_id=media_info.get("file_id", ""),
+            image_hash=media_info.get("dhash", ""),
+            reason=reason,
+            status="Auto-Removed" if deleted else "Pending",
+        )
+        if media_info.get("dhash") and deleted:
+            sheets.add_nsfw_phash(media_info["dhash"])
+
+    # 6. Notify school admins in Burmese on NSFW or mute events
     if category in ("nsfw_media", "nsfw_text") or muted:
         cat_mm = {
             "nsfw_media": "🔞 မသင့်လျော်သော ပုံ/မီဒီယာ",
@@ -1153,15 +1355,16 @@ def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eva
             "link": "🔗 ခွင့်ပြုချက်မရှိသော Link",
             "banned_word": "🚫 တားမြစ်စကားလုံး",
         }.get(category, category)
+        rep_note = f"\n🆔 Report ID: <code>{rid}</code>" if rid else ""
         alert = (
-            f"🚨 <b>K-12 လုံခြုံရေး သတိပေးချက်</b>\n"
+            f"🚨 <b>K-12 လုံခြုံရေး သတိပေးချက်</b>{rep_note}\n"
             f"💬 Group/Channel: {html.escape(chat_title)} (<code>{chat_id}</code>)\n"
             f"👤 ပေးပို့သူ: {html.escape(uname)} (<code>{uid or 'channel'}</code>)\n"
             f"🏷️ အမျိုးအစား: {cat_mm}\n"
             f"📝 အကြောင်းရင်း: {html.escape(reason)}\n"
             f"⚡ ဆောင်ရွက်ချက်: <code>{action_str}</code>"
         )
-        for admin_id in config.ADMIN_IDS:
+        for admin_id in _admin_recipient_ids():
             if admin_id != chat_id:
                 try:
                     bot.send_message(admin_id, alert, parse_mode="HTML")
@@ -1169,3 +1372,103 @@ def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eva
                     pass
 
     return True
+
+
+def approve_report_removal(
+    bot: telebot.TeleBot,
+    report_id: str,
+    admin_name: str,
+    admin_id: int | str | None = None,
+) -> tuple[bool, str]:
+    """
+    Admin approves removing reported media from a group/channel:
+      - Deletes message_id from target chat_id
+      - Learns image dHash in mod_nsfw_phashes ($0-cost future auto-detection)
+      - Increments sender strike + logs in Moderation Logs, Safety Reports & Admin Logs
+    """
+    rep = sheets.get_safety_report_by_id(report_id)
+    if not rep:
+        return False, "❌ Report မှတ်တမ်း မတွေ့ရှိပါ။"
+    cur_st = str(rep.get("Status", "")).strip()
+    if cur_st in ("Removed", "Dismissed"):
+        return False, f"ℹ️ Report <code>{html.escape(report_id)}</code> ကို <b>{html.escape(cur_st)}</b> အဖြစ် ဆောင်ရွက်ပြီးသား ဖြစ်ပါသည်။"
+
+    chat_id_s = str(rep.get("Chat ID", "")).strip()
+    msg_id_s = str(rep.get("Message ID", "")).strip()
+    uid_s = str(rep.get("User ID", "")).strip()
+    uname = str(rep.get("Username", "") or uid_s)
+    chat_title = str(rep.get("Chat Title", "") or chat_id_s)
+    img_hash = str(rep.get("Image Hash", "")).strip()
+
+    deleted = False
+    del_err = ""
+    if chat_id_s.lstrip("-").isdigit() and msg_id_s.isdigit():
+        cid = int(chat_id_s)
+        mid = int(msg_id_s)
+        try:
+            bot.delete_message(cid, mid)
+            deleted = True
+        except Exception as e:
+            del_err = str(e)[:80]
+
+        if uid_s.isdigit():
+            uid = int(uid_s)
+            strikes = state.add_strike(cid, uid)
+            try:
+                mention = f'<a href="tg://user?id={uid}">{html.escape(uname)}</a>'
+                bot.send_message(
+                    cid,
+                    MSG.MOD_WARN_NSFW.format(mention=mention, strikes=strikes),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+
+    if img_hash:
+        sheets.add_nsfw_phash(img_hash)
+
+    sheets.resolve_safety_report(report_id, "Removed", admin_name)
+    sheets.log_moderation_event(
+        chat_id=int(chat_id_s) if chat_id_s.lstrip("-").isdigit() else 0,
+        chat_title=chat_title,
+        user_id=int(uid_s) if uid_s.isdigit() else None,
+        username=uname,
+        category="nsfw_media",
+        action="admin_approved_delete" if deleted else f"resolved_removed({del_err})",
+        reason=str(rep.get("Reason", "")),
+        snippet=f"Report {report_id}",
+    )
+    sheets.log_admin_action(
+        admin_id,
+        admin_name,
+        "APPROVE_REPORT_DELETE",
+        f"{report_id} ({chat_title})",
+        f"Msg {msg_id_s} | {rep.get('Media Type', '')}",
+        "Deleted" if deleted else "Marked Removed",
+    )
+    note = "Group/Channel ထဲမှ ဖျက်သိမ်းပြီးပါပြီ ✅" if deleted else f"Report ကို Removed မှတ်သားပြီး ({html.escape(del_err or 'already deleted')})"
+    return True, f"🗑️ <b>Report {html.escape(report_id)}</b> — {note}"
+
+
+def dismiss_safety_report(
+    report_id: str,
+    admin_name: str,
+    admin_id: int | str | None = None,
+) -> tuple[bool, str]:
+    """Mark a safety report Dismissed (safe homework media stays in group)."""
+    rep = sheets.get_safety_report_by_id(report_id)
+    if not rep:
+        return False, "❌ Report မှတ်တမ်း မတွေ့ရှိပါ။"
+    cur_st = str(rep.get("Status", "")).strip()
+    if cur_st in ("Removed", "Dismissed"):
+        return False, f"ℹ️ Report <code>{html.escape(report_id)}</code> ကို <b>{html.escape(cur_st)}</b> အဖြစ် ဆောင်ရွက်ပြီးသား ဖြစ်ပါသည်။"
+    sheets.resolve_safety_report(report_id, "Dismissed", admin_name)
+    sheets.log_admin_action(
+        admin_id,
+        admin_name,
+        "DISMISS_REPORT",
+        f"{report_id} ({rep.get('Chat Title', '')})",
+        str(rep.get("Media Type", "")),
+        "Dismissed",
+    )
+    return True, f"✅ <b>Report {html.escape(report_id)}</b> — ဘေးကင်းကြောင်း အတည်ပြု (Dismissed) ပြီးပါပြီ။"
