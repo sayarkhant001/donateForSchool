@@ -118,43 +118,43 @@ def _draw_qr_badge(
     verify_url: str,
     code_label: str = "",
 ):
-    """Draw a framed scannable QR verification badge in clean white bottom-right space (x=5040, y=2760)."""
+    """Draw a large, clearly scannable framed QR verification badge in pure-white bottom-right space."""
     if qrcode is None or not verify_url:
         return
     try:
         qr = qrcode.QRCode(
             version=None,
             error_correction=qrcode.constants.ERROR_CORRECT_M,
-            box_size=8,
+            box_size=12,
             border=2,
         )
         qr.add_data(verify_url)
         qr.make(fit=True)
         qr_img = qr.make_image(fill_color="#1B2A5B", back_color="white").convert("RGB")
-        qr_size = 310
+        qr_size = 540
         qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.NEAREST)
 
-        box_x0, box_y0 = 5040, 2750
-        pad = 22
+        box_x0, box_y0 = 5015, 2660
+        pad = 28
         box_w = qr_size + pad * 2
-        box_h = qr_size + pad * 2 + 54
+        box_h = qr_size + pad * 2 + 86
         draw = ImageDraw.Draw(img)
         draw.rounded_rectangle(
             [box_x0, box_y0, box_x0 + box_w, box_y0 + box_h],
-            radius=18,
+            radius=24,
             fill=(255, 255, 255),
             outline=(180, 146, 76),
-            width=3,
+            width=4,
         )
         img.paste(qr_img, (box_x0 + pad, box_y0 + pad))
 
         lbl_font_path = _CALIBRI if os.path.exists(_CALIBRI) else _TNR_BOLD
-        lbl_font = ImageFont.truetype(lbl_font_path, size=24)
-        sub_font = ImageFont.truetype(lbl_font_path, size=19)
+        lbl_font = ImageFont.truetype(lbl_font_path, size=38)
+        sub_font = ImageFont.truetype(lbl_font_path, size=27)
         cx = box_x0 + box_w // 2
-        draw.text((cx, box_y0 + pad + qr_size + 14), "SCAN TO VERIFY", fill=(35, 50, 120), font=lbl_font, anchor="mm")
+        draw.text((cx, box_y0 + pad + qr_size + 24), "SCAN TO VERIFY", fill=(35, 50, 120), font=lbl_font, anchor="mm")
         if code_label:
-            draw.text((cx, box_y0 + pad + qr_size + 40), code_label[:22], fill=(100, 110, 130), font=sub_font, anchor="mm")
+            draw.text((cx, box_y0 + pad + qr_size + 62), code_label[:24], fill=(90, 100, 120), font=sub_font, anchor="mm")
     except Exception as e:
         print(f"[cert] QR draw skipped: {e}")
 
