@@ -71,6 +71,7 @@ _settings_cache_ts: float = 0.0
 _accounts_cache: list[dict] | None = None
 _accounts_cache_ts: float = 0.0
 _sheet_meta_cache: tuple[int, float, dict] | None = None
+_dirty_chart_sids: set[int] = set()
 _donations_header_checked: bool = False
 _known_chats_cache: dict[str, tuple[str, str, str]] = {}
 _mod_settings_cache: dict[str, tuple[float, dict]] = {}
@@ -169,6 +170,7 @@ def clear_caches():
     _accounts_cache = None
     _accounts_cache_ts = 0.0
     _sheet_meta_cache = None
+    _dirty_chart_sids.clear()
     _donations_header_checked = False
     _known_chats_cache.clear()
     _mod_settings_cache.clear()
@@ -1398,15 +1400,23 @@ _THEME_GOLD_EXEC = {
 }
 
 
-def _get_sheet_metadata_cached(ss: gspread.Spreadsheet) -> dict:
-    """Fetch spreadsheet metadata with a short TTL to avoid repeating read calls across batch tab updates."""
+def _get_sheet_metadata_cached(
+    ss: gspread.Spreadsheet, sheet_id: int | None = None
+) -> dict:
+    """Fetch spreadsheet metadata with a short TTL, invalidating automatically if charts on `sheet_id` were mutated."""
     global _sheet_meta_cache
     now = time.time()
     ss_key = id(ss)
-    if _sheet_meta_cache is not None and _sheet_meta_cache[0] == ss_key and (now - _sheet_meta_cache[1]) < _META_TTL:
+    if (
+        sheet_id not in _dirty_chart_sids
+        and _sheet_meta_cache is not None
+        and _sheet_meta_cache[0] == ss_key
+        and (now - _sheet_meta_cache[1]) < _META_TTL
+    ):
         return _sheet_meta_cache[2]
     meta = ss.fetch_sheet_metadata()
     _sheet_meta_cache = (ss_key, now, meta)
+    _dirty_chart_sids.clear()
     return meta
 
 
@@ -1415,7 +1425,7 @@ def _existing_chart_delete_requests(
 ) -> list[dict]:
     """Build deleteEmbeddedObject requests for all existing charts on `sheet_id`."""
     try:
-        meta = _get_sheet_metadata_cached(ss)
+        meta = _get_sheet_metadata_cached(ss, sheet_id=sheet_id)
         reqs = []
         for s in meta.get("sheets", []):
             props = s.get("properties", {})
@@ -2107,6 +2117,7 @@ def _apply_sheet_theme(
                 requests.append(fn(sheet_id))
 
         ss.batch_update({"requests": requests})
+        _dirty_chart_sids.add(sheet_id)
     except Exception as e:
         print(f"[sheets] _apply_sheet_theme({ws.title}) skipped: {e}")
 
@@ -3175,6 +3186,7 @@ def _format_month_worksheet_with_accounts(
                 )
             )
         ss.batch_update({"requests": requests})
+        _dirty_chart_sids.add(sheet_id)
     except Exception as e:
         print(
             f"[sheets] _format_month_worksheet_with_accounts({tab_title}) skipped: {e}"
@@ -4572,6 +4584,7 @@ def _format_annual_worksheet(
             )
 
         ss.batch_update({"requests": requests})
+        _dirty_chart_sids.add(sheet_id)
     except Exception as e:
         print(f"[sheets] _format_annual_worksheet({year}) skipped: {e}")
 
