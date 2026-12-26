@@ -1160,16 +1160,8 @@ def _format_user_mention(message: telebot.types.Message) -> tuple[int | None, st
 
 
 def _admin_recipient_ids() -> set[int]:
-    """Gather all ENV SUPER_ADMIN IDs + active sheet Admin IDs."""
-    ids: set[int] = set(config.ADMIN_IDS)
-    try:
-        for adm in sheets.get_admins(active_only=True):
-            uid_s = str(adm.get("Admin User ID", "")).strip()
-            if uid_s.lstrip("-").isdigit():
-                ids.add(int(uid_s))
-    except Exception:
-        pass
-    return ids
+    """Gather Super Admin + Group/Channel Admin IDs (excludes Finance-only officers)."""
+    return set(security.get_notification_recipients("groups"))
 
 
 def enforce_moderation(bot: telebot.TeleBot, message: telebot.types.Message, eval_result: dict) -> bool:

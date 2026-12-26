@@ -3,9 +3,11 @@ lib/vision.py — Extract payment data from WavePay, KBZPay, and NUGPay screensh
 using OCR.space API and regex parsing.
 """
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import requests
 from lib import config
+
+_MMT_TZ = timezone(timedelta(hours=6, minutes=30))
 
 
 def _clean_text(text: str) -> str:
@@ -265,3 +267,181 @@ def extract_payment_info(image_bytes: bytes) -> dict:
         return _error_result(f"OCR API Request failed: {e}")
     except Exception as e:
         return _error_result(f"Vision processing failed: {e}")
+
+
+def parse_mmt_datetime(dt_str: str) -> datetime | None:
+    """Parse an OCR-extracted timestamp string into a timezone-aware MMT datetime."""
+    txt = (dt_str or "").strip()
+    if not txt:
+        return None
+    cleaned = re.sub(r"\s+(MMT|UTC\+6:30|GMT\+6:30)\s*$", "", txt, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"[•,|]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    formats = (
+        "%Y-%m-%d %I:%M:%S %p",
+        "%Y-%m-%d %I:%M %p",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d %b %Y %I:%M:%S %p",
+        "%d %b %Y %I:%M %p",
+        "%d %B %Y %I:%M %p",
+        "%d/%m/%Y %I:%M %p",
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y %H:%M",
+        "%d-%m-%Y %H:%M",
+    )
+    for fmt in formats:
+        try:
+            return datetime.strptime(cleaned, fmt).replace(tzinfo=_MMT_TZ)
+        except ValueError:
+            continue
+    return None
+
+
+def _accounts_compatible(expected: str, extracted: dict) -> bool | None:
+    """Return True if account matches, False if clearly mismatched, None if OCR found no accounts."""
+    exp = re.sub(r"[^a-z0-9]", "", (expected or "").lower())
+    if not exp:
+        return True
+    cands = []
+    if extracted.get("to_account"):
+        cands.append(extracted["to_account"])
+    for c in extracted.get("found_accounts") or []:
+        if c not in cands:
+            cands.append(c)
+    if not cands:
+        return None
+    for cand in cands:
+        nc = re.sub(r"[^a-z0-9]", "", str(cand).lower())
+        if not nc:
+            continue
+        if exp in nc or nc in exp:
+            return True
+        if "*" in str(cand) and len(nc) >= 4 and exp.endswith(nc[-4:]):
+            return True
+    return False
+
+
+def assess_receipt_reliability(
+    entered_amount: str,
+    extracted: dict,
+    expected_account: str = "",
+    submitted_dt: datetime | None = None,
+    edit_flags: list[str] | None = None,
+) -> dict:
+    """
+    Evaluate receipt reliability for Finance / Admin verification:
+      - RELIABLE: readable TX ID, entered amount == SS amount, tx_dt <= SS sent time,
+                  matching recipient account, and no editor metadata tampering flags.
+      - BLURRY_OR_UNREADABLE: OCR error, blurry capture, or photo shot from another phone
+                              where key fields could not be read reliably -> manual watch & approve.
+      - CHECK_MISMATCH: readable fields contain one or more discrepancies (e.g. amount mismatch,
+                        tx time later than SS sent time, missing TX ID, wrong account, editor flags).
+    """
+    now_mmt = submitted_dt or datetime.now(_MMT_TZ)
+    if now_mmt.tzinfo is None:
+        now_mmt = now_mmt.replace(tzinfo=_MMT_TZ)
+
+    is_err = bool(extracted.get("error"))
+    ocr_status = str(extracted.get("status", "unknown") or "unknown").strip()
+    raw_txt = str(extracted.get("raw_text", "") or "").strip()
+    ss_amt_raw = str(extracted.get("amount", "") or "").strip()
+    tx_id = str(extracted.get("transaction_id", "") or "").strip()
+    dt_str = str(extracted.get("date_time", "") or "").strip()
+
+    ent_digits = re.sub(r"[^0-9]", "", str(entered_amount or ""))
+    ss_digits = re.sub(r"[^0-9]", "", ss_amt_raw)
+
+    issues: list[str] = []
+
+    is_blurry = bool(
+        is_err
+        or (ocr_status not in ("Success", "Failed") and not (ss_digits and tx_id))
+        or (not ss_digits and not tx_id)
+        or (len(raw_txt) < 12 and not is_err and (not ss_digits or not tx_id))
+    )
+
+    amount_ok: bool | None = None
+    if ss_digits and ent_digits:
+        if int(ent_digits) == int(ss_digits):
+            amount_ok = True
+        else:
+            amount_ok = False
+            issues.append(
+                f"ပမာဏ မကိုက်ညီပါ (ထည့်ငွေ {int(ent_digits):,} Ks ≠ SS OCR {int(ss_digits):,} Ks)"
+            )
+    elif not ss_digits:
+        issues.append("SS ထဲမှ ငွေပမာဏ ဖတ်မရပါ")
+
+    tx_id_ok = bool(tx_id)
+    if not tx_id_ok:
+        issues.append("Transaction ID ဖတ်မရ / မတွေ့ရှိပါ")
+
+    tx_dt = parse_mmt_datetime(dt_str)
+    time_ok: bool | None = None
+    if tx_dt is not None:
+        if tx_dt <= now_mmt + timedelta(minutes=2):
+            time_ok = True
+        else:
+            time_ok = False
+            issues.append(
+                f"ငွေလွှဲချိန် မမှန်ပါ (SS အချိန် {dt_str} သည် ပို့ချိန်ထက် နောက်ကျနေသည်)"
+            )
+    elif dt_str:
+        issues.append(f"ငွေလွှဲချိန် ပုံစံ မမှန် / ဖတ်မရပါ ({dt_str})")
+    else:
+        issues.append("SS ငွေလွှဲချိန် (Date & Time) ဖတ်မရပါ")
+
+    account_ok = _accounts_compatible(expected_account, extracted)
+    if account_ok is False:
+        issues.append(
+            f"လက်ခံအကောင့် မကိုက်ညီပါ (Expected {expected_account}, Found {extracted.get('to_account') or '-'})"
+        )
+    elif account_ok is None and expected_account:
+        issues.append("လက်ခံအကောင့် နံပါတ် OCR တွင် မပေါ်ပါ")
+
+    extra_flags = [
+        str(f) for f in (edit_flags or [])
+        if f and not str(f).startswith("Amount mismatch") and not str(f).startswith("Missing TX ID")
+    ]
+    for fl in extra_flags:
+        issues.append(fl)
+
+    if is_blurry:
+        status = "BLURRY_OR_UNREADABLE"
+        badge = "📸 မှုန်ဝါးနေသော / ဖုန်းတစ်လုံးဖြင့် ရိုက်ထားပုံ (Watch & Approve Manually)"
+        admin_guidance = (
+            "ပုံမှုန်ဝါးနေခြင်း သို့မဟုတ် အခြားဖုန်းမျက်နှာပြင်ကို ရိုက်ထားခြင်း ဖြစ်နိုင်သဖြင့် "
+            "Bot မှ ရှင်းလင်းစွာ မဖတ်နိုင်ပါ။ Admin / Finance မှ ပုံကို တိုက်ရိုက်ကြည့်ရှု၍ "
+            "Transaction ID၊ ပမာဏ နှင့် အချိန် မှန်ကန်မှသာ ကိုယ်တိုင် အတည်ပြုပေးပါ။"
+        )
+        sheet_note = f"📸 မှုန်ဝါး/ဖုန်းရိုက်ပုံ — ကိုယ်တိုင်ကြည့်ရှုစစ်ဆေးပါ ({'; '.join(issues[:2]) or 'OCR unreadable'})"
+    elif amount_ok is True and time_ok is True and tx_id_ok and (account_ok is not False) and not extra_flags:
+        status = "RELIABLE"
+        badge = "🟢 စိတ်ချရသော ပြေစာ (Reliable — ပမာဏနှင့်အချိန် ကိုက်ညီသည်)"
+        admin_guidance = (
+            "Transaction Amount ကိုက်ညီပြီး ငွေလွှဲချိန်သည် SS ပေးပို့ချိန်ထက် စောသဖြင့် စိတ်ချရသော ပြေစာ ဖြစ်ပါသည်။"
+        )
+        sheet_note = "🟢 စိတ်ချရသည် (Reliable — Amount & Time ကိုက်ညီ)"
+    else:
+        status = "CHECK_MISMATCH"
+        badge = "🟠 ကွဲလွဲချက် တွေ့ရှိ — ကိုယ်တိုင်စစ်ဆေးပါ (Manual Check)"
+        admin_guidance = (
+            "အောက်ပါ အချက်အလက်(များ) မကိုက်ညီ / မပြည့်စုံသဖြင့် ကိုယ်တိုင် သေချာစစ်ဆေးပြီးမှ အတည်ပြုပေးပါ -"
+        )
+        sheet_note = f"🟠 ကိုယ်တိုင်စစ်ပါ: {' | '.join(issues[:3])}"
+
+    return {
+        "status": status,
+        "is_blurry_or_unreadable": is_blurry,
+        "is_reliable": status == "RELIABLE",
+        "amount_ok": amount_ok,
+        "time_ok": time_ok,
+        "tx_id_ok": tx_id_ok,
+        "account_ok": account_ok,
+        "badge": badge,
+        "issues": issues,
+        "admin_guidance": admin_guidance,
+        "sheet_note": sheet_note,
+    }

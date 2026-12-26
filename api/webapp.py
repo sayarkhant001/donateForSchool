@@ -180,6 +180,9 @@ def build_bootstrap_payload(auth: dict, base_url: str = "") -> dict:
     user_id = int(auth["user_id"])
     user_info = auth.get("user") or {}
     is_admin = security.is_admin(user_id)
+    role = security.get_admin_role(user_id) or "Member"
+    can_finance = security.can_manage_finance(user_id)
+    can_groups = security.can_manage_groups(user_id)
 
     my_raw = sheets.get_donations_by_user(user_id)
     my_donations = []
@@ -220,7 +223,7 @@ def build_bootstrap_payload(auth: dict, base_url: str = "") -> dict:
 
     pending_donations = []
     safety_reports = []
-    if is_admin:
+    if can_finance:
         for p in sheets.get_pending_donations():
             ss_link = str(p.get("Screenshot Link", "") or "").strip()
             drive_id = _extract_drive_file_id(ss_link)
@@ -243,6 +246,7 @@ def build_bootstrap_payload(auth: dict, base_url: str = "") -> dict:
                 "drive_file_id": drive_id,
             })
 
+    if can_groups:
         for r in sheets.get_safety_reports(limit=40):
             safety_reports.append({
                 "report_id": str(r.get("Report ID", "") or ""),
@@ -268,7 +272,10 @@ def build_bootstrap_payload(auth: dict, base_url: str = "") -> dict:
             or user_info.get("username", "")
             or str(user_id),
             "username": user_info.get("username", ""),
+            "role": role,
             "is_admin": is_admin,
+            "can_finance": can_finance,
+            "can_groups": can_groups,
         },
         "system": {
             "state_backend": state.backend_name(),
@@ -302,6 +309,8 @@ def handle_webapp_action(auth: dict, body: dict) -> tuple[int, dict]:
     from api import index as bot_index
 
     if action == "confirm_donation":
+        if not security.can_manage_finance(user_id):
+            return 403, {"ok": False, "error": "Finance or Super Admin role required"}
         row_num = _safe_int(body.get("row_num", 0))
         custom_raw = body.get("custom_amount")
         custom_amt = None
@@ -314,11 +323,15 @@ def handle_webapp_action(auth: dict, body: dict) -> tuple[int, dict]:
         return (200 if ok else 400), {"ok": ok, "message": re.sub(r"<[^>]+>", "", msg)}
 
     if action == "reject_donation":
+        if not security.can_manage_finance(user_id):
+            return 403, {"ok": False, "error": "Finance or Super Admin role required"}
         row_num = _safe_int(body.get("row_num", 0))
         ok, msg = bot_index._reject_pending_donation(admin_proxy, row_num)
         return (200 if ok else 400), {"ok": ok, "message": re.sub(r"<[^>]+>", "", msg)}
 
     if action == "delete_report_media":
+        if not security.can_manage_groups(user_id):
+            return 403, {"ok": False, "error": "Group Admin or Super Admin role required"}
         rid = str(body.get("report_id", "") or "").strip()
         if not rid:
             return 400, {"ok": False, "error": "Missing report_id"}
@@ -326,6 +339,8 @@ def handle_webapp_action(auth: dict, body: dict) -> tuple[int, dict]:
         return (200 if ok else 400), {"ok": ok, "message": re.sub(r"<[^>]+>", "", msg)}
 
     if action == "dismiss_report":
+        if not security.can_manage_groups(user_id):
+            return 403, {"ok": False, "error": "Group Admin or Super Admin role required"}
         rid = str(body.get("report_id", "") or "").strip()
         if not rid:
             return 400, {"ok": False, "error": "Missing report_id"}
@@ -709,10 +724,13 @@ function renderPending(list) {{
         </div>
         <div>
           <table class="meta-table">
+            <tr><td>Reliability</td><td><b>${{esc(p.amount_match || "Check Manually")}}</b></td></tr>
             <tr><td>Method</td><td><b>${{esc(p.method)}}</b></td></tr>
-            <tr><td>Student Amount</td><td><b>${{fmtKs(p.entered_amount_ks)}}</b></td></tr>
-            <tr><td>OCR Detected</td><td><b>${{p.ss_amount_ks ? fmtKs(p.ss_amount_ks) : "-"}}</b> (${{esc(p.amount_match || "-")}})</td></tr>
             <tr><td>TX ID</td><td><code>${{esc(p.transaction_id || "-")}}</code></td></tr>
+            <tr><td>Student Amount</td><td><b>${{fmtKs(p.entered_amount_ks)}}</b></td></tr>
+            <tr><td>OCR Detected</td><td><b>${{p.ss_amount_ks ? fmtKs(p.ss_amount_ks) : "Unreadable"}}</b></td></tr>
+            <tr><td>SS Time</td><td><b>${{esc(p.date_time || "-")}}</b></td></tr>
+            <tr><td>Sent Time</td><td>${{esc(p.submitted_at || "-")}}</td></tr>
             <tr><td>From → To</td><td>${{esc(p.from_account || "-")}} → ${{esc(p.to_account || "-")}}</td></tr>
             <tr><td>Submitted By</td><td>${{esc(p.submitted_by)}}</td></tr>
           </table>
@@ -803,24 +821,29 @@ async function bootstrap(allowSwitch = true) {{
   }}
   STATE = data;
   document.getElementById("user-sub").textContent =
-    `${{data.viewer.name}} • ${{data.viewer.is_admin ? "Admin" : "Student / Parent"}}`;
+    `${{data.viewer.name}} • ${{esc(data.viewer.role || "Student / Parent")}}`;
   document.getElementById("kv-badge").textContent =
     data.system.distributed_kv ? "⚡ Redis KV" : "💾 Fallback State";
 
   renderProgress(data.progress);
   renderHistory(data.my_donations, data.my_summary);
 
-  if (data.viewer.is_admin) {{
-    const pb = document.getElementById("tab-admin-pending");
-    const rb = document.getElementById("tab-admin-reports");
-    const openRep = (data.safety_reports || []).filter(r => r.status.toLowerCase() === "pending").length;
+  const pb = document.getElementById("tab-admin-pending");
+  const rb = document.getElementById("tab-admin-reports");
+  if (data.viewer.can_finance) {{
     pb.style.display = "inline-block";
-    rb.style.display = "inline-block";
     pb.textContent = `⏳ Approve (${{(data.pending_donations || []).length}})`;
-    rb.textContent = `🚨 Reports (${{openRep}})`;
     renderPending(data.pending_donations || []);
+  }}
+  if (data.viewer.can_groups) {{
+    const openRep = (data.safety_reports || []).filter(r => r.status.toLowerCase() === "pending").length;
+    rb.style.display = "inline-block";
+    rb.textContent = `🚨 Reports (${{openRep}})`;
     renderReports(data.safety_reports || []);
-    if (allowSwitch && INITIAL_MODE === "admin") switchTab("admin-pending");
+  }}
+  if (allowSwitch && INITIAL_MODE === "admin") {{
+    if (data.viewer.can_finance) switchTab("admin-pending");
+    else if (data.viewer.can_groups) switchTab("admin-reports");
   }}
 }}
 
@@ -875,11 +898,17 @@ class handler(BaseHTTPRequestHandler):
             return
 
         if action == "proxy_image":
-            if not security.is_admin(auth["user_id"]):
-                self._send(403, "application/json; charset=utf-8", json.dumps({"ok": False, "error": "Admin access required"}))
-                return
             kind = (qs.get("kind", [""])[0] or "").strip()
             ref = (qs.get("ref", [""])[0] or "").strip()
+            uid = int(auth["user_id"])
+            allowed = (
+                security.can_manage_finance(uid) if kind == "drive"
+                else security.can_manage_groups(uid) if kind == "tg"
+                else security.is_admin(uid)
+            )
+            if not allowed:
+                self._send(403, "application/json; charset=utf-8", json.dumps({"ok": False, "error": "Insufficient role for image access"}))
+                return
             raw, mime = _fetch_proxy_image(kind, ref)
             if not raw:
                 self._send(404, "application/json; charset=utf-8", json.dumps({"ok": False, "error": "Image unavailable"}))

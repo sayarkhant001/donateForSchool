@@ -91,17 +91,61 @@ def is_member_of_allowed_chat(bot: telebot.TeleBot, user_id: int) -> bool:
         return False
 
 
-def is_admin(user_id: int | None) -> bool:
-    """Returns True if user_id is in config.ADMIN_IDS or active in the Admins Google Sheet."""
+def get_admin_role(user_id: int | None) -> str | None:
+    """Return canonical role ('Super Admin', 'Admin', 'Finance') or None if not an officer."""
     if user_id is None:
-        return False
+        return None
     if user_id in config.ADMIN_IDS:
-        return True
+        return "Super Admin"
     try:
         from lib import sheets
-        return sheets.is_sheet_admin(user_id)
+        return sheets.get_admin_role(user_id, include_env=False)
     except Exception:
-        return False
+        return None
+
+
+def is_admin(user_id: int | None) -> bool:
+    """Returns True if user_id holds any active officer role (Super Admin, Admin, or Finance)."""
+    return get_admin_role(user_id) is not None
+
+
+def is_super_admin(user_id: int | None) -> bool:
+    """Returns True if user_id is a Super Admin (config.ADMIN_IDS or Sheet role 'Super Admin')."""
+    return get_admin_role(user_id) == "Super Admin"
+
+
+def can_manage_finance(user_id: int | None) -> bool:
+    """Finance Officers and Super Admins can view/verify donations, stats, accounts & sheets."""
+    return get_admin_role(user_id) in ("Super Admin", "Finance")
+
+
+def can_manage_groups(user_id: int | None) -> bool:
+    """Group/Channel Admins and Super Admins can manage chats, broadcasts, moderation & reports."""
+    return get_admin_role(user_id) in ("Super Admin", "Admin")
+
+
+def get_notification_recipients(scope: str = "all") -> list[int]:
+    """
+    Return sorted officer Telegram user IDs for a notification scope:
+      - 'finance': Super Admin + Finance Officers
+      - 'groups':  Super Admin + Group/Channel Admins
+      - 'super':   Super Admin only
+      - 'all':     all active officers
+    """
+    s = (scope or "all").strip().lower()
+    if s == "finance":
+        wanted = ("Super Admin", "Finance")
+    elif s == "groups":
+        wanted = ("Super Admin", "Admin")
+    elif s == "super":
+        wanted = ("Super Admin",)
+    else:
+        wanted = ("Super Admin", "Admin", "Finance")
+    try:
+        from lib import sheets
+        return sheets.get_admin_ids_by_roles(*wanted, include_env=True)
+    except Exception:
+        return sorted(config.ADMIN_IDS)
 
 
 def _get_linked_chat_id(bot: telebot.TeleBot, chat_id: int) -> int | None:
@@ -158,7 +202,7 @@ def is_chat_admin(
     if user_id is None:
         return False
 
-    if is_admin(user_id):
+    if can_manage_groups(user_id):
         return True
 
     key = (chat_id, user_id)

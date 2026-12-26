@@ -81,6 +81,7 @@ _donations_header_checked: bool = False
 _known_chats_cache: dict[str, tuple[str, str, str]] = {}
 _mod_settings_cache: dict[str, tuple[float, dict]] = {}
 _sheet_admin_ids_cache: set[int] | None = None
+_sheet_admin_roles_cache: dict[int, str] | None = None
 _sheet_admin_cache_ts: float = 0.0
 _ensured_month_tabs: set[str] = set()
 
@@ -194,7 +195,7 @@ DEFAULT_MOD_SETTINGS = {
 def clear_caches():
     """Reset in-memory caches (useful for tests or immediate config reload)."""
     global _settings_cache, _settings_cache_ts, _donations_header_checked
-    global _sheet_admin_ids_cache, _sheet_admin_cache_ts
+    global _sheet_admin_ids_cache, _sheet_admin_roles_cache, _sheet_admin_cache_ts
     global _accounts_cache, _accounts_cache_ts, _sheet_meta_cache
     _settings_cache = None
     _settings_cache_ts = 0.0
@@ -207,6 +208,7 @@ def clear_caches():
     _known_chats_cache.clear()
     _mod_settings_cache.clear()
     _sheet_admin_ids_cache = None
+    _sheet_admin_roles_cache = None
     _sheet_admin_cache_ts = 0.0
     _ensured_month_tabs.clear()
 
@@ -492,6 +494,7 @@ def append_donation(
     confirmed_by: str = "",
     confirmed_at: str = "",
     submitted_at: str | None = None,
+    match_note: str = "",
 ) -> bool:
     """Append one donation row (18 columns A-R) to Donations and sync its monthly sheet."""
     try:
@@ -500,7 +503,7 @@ def append_donation(
         now_mmt = _mmt_now()
         sub_ts = submitted_at or now_mmt.strftime("%Y-%m-%d %I:%M:%S %p MMT")
 
-        match_msg = (
+        match_msg = (match_note or "").strip() or (
             "ပမာဏ ကိုက်ညီပါသည်။"
             if str(entered_amount).strip() == str(ss_amount).strip()
             else "ပမာဏ မကိုက်ညီသဖြင့် Admin မှ စစ်ဆေးရန် လိုအပ်ပါသည်။"
@@ -1276,31 +1279,56 @@ def get_monthly_stats(year: int | None = None, month: int | None = None) -> dict
 # ─── Admins & Users ───────────────────────────────────────────────────────────
 
 
+ADMIN_ROLES = ("Super Admin", "Admin", "Finance")
+
+
+def normalize_admin_role(raw_role: str | None, default: str = "Admin") -> str:
+    """Normalize an officer role into one of Super Admin, Admin, or Finance."""
+    val = re.sub(r"[\s_-]+", " ", str(raw_role or "").strip()).lower()
+    if not val:
+        return default
+    if "super" in val or "owner" in val:
+        return "Super Admin"
+    if any(k in val for k in ("finance", "treasurer", "accountant", "cashier")):
+        return "Finance"
+    if "admin" in val or "mod" in val:
+        return "Admin"
+    return default
+
+
 def register_or_update_admin(
     user_id: int,
     full_name: str = "",
     username: str = "",
-    role: str = "Admin",
+    role: str | None = None,
     status: str = "active",
     added_by: str = "system",
     notes: str = "",
 ) -> bool:
-    """Upsert an admin user record into the Admins sheet."""
-    global _sheet_admin_ids_cache, _sheet_admin_cache_ts
+    """Upsert an officer record into the Admins sheet while preserving explicit Role when syncing profile."""
+    global _sheet_admin_ids_cache, _sheet_admin_roles_cache, _sheet_admin_cache_ts
     uid_str = str(user_id).strip()
     if not uid_str.isdigit():
         return False
+    uid_int = int(uid_str)
+    default_role = "Super Admin" if uid_int in config.ADMIN_IDS else "Admin"
     try:
         ws = _ensure_tab(_ADMINS_SHEET, _ADMINS_HEADERS)
         hdr_row, _, rows = _read_table(ws, "Admin User ID", _ADMINS_HEADERS)
         now_str = _mmt_now().strftime("%Y-%m-%d %I:%M:%S %p MMT")
         for idx, row in enumerate(rows[hdr_row:], start=hdr_row + 1):
             if row and str(row[0]).strip() == uid_str:
+                existing_role = row[3] if len(row) > 3 and row[3] else default_role
+                resolved_role = (
+                    normalize_admin_role(role, default=default_role)
+                    if role is not None
+                    else normalize_admin_role(existing_role, default=default_role)
+                )
                 new_row = [
                     uid_str,
                     full_name or (row[1] if len(row) > 1 else ""),
                     username or (row[2] if len(row) > 2 else ""),
-                    role or (row[3] if len(row) > 3 else "Admin"),
+                    resolved_role,
                     status or (row[4] if len(row) > 4 else "active"),
                     row[5] if len(row) > 5 and row[5] else now_str,
                     row[6] if len(row) > 6 and row[6] else added_by,
@@ -1312,18 +1340,52 @@ def register_or_update_admin(
                     value_input_option="USER_ENTERED",
                 )
                 _sheet_admin_ids_cache = None
+                _sheet_admin_roles_cache = None
                 _sheet_admin_cache_ts = 0.0
                 return True
+        resolved_new_role = normalize_admin_role(role, default=default_role) if role is not None else default_role
         ws.append_row(
-            [uid_str, full_name, username, role, status, now_str, added_by, notes],
+            [uid_str, full_name, username, resolved_new_role, status, now_str, added_by, notes],
             value_input_option="USER_ENTERED",
         )
         _sheet_admin_ids_cache = None
+        _sheet_admin_roles_cache = None
         _sheet_admin_cache_ts = 0.0
         return True
     except Exception as e:
         print(f"[sheets] register_or_update_admin failed: {e}")
         return False
+
+
+def deactivate_admin(user_id: int, removed_by: str = "") -> bool:
+    """Deactivate an officer in the Admins Google Sheet and clear role caches."""
+    global _sheet_admin_ids_cache, _sheet_admin_roles_cache, _sheet_admin_cache_ts
+    uid_str = str(user_id).strip()
+    if not uid_str.isdigit():
+        return False
+    try:
+        ws = _ensure_tab(_ADMINS_SHEET, _ADMINS_HEADERS)
+        hdr_row, _, rows = _read_table(ws, "Admin User ID", _ADMINS_HEADERS)
+        for idx, row in enumerate(rows[hdr_row:], start=hdr_row + 1):
+            if row and str(row[0]).strip() == uid_str:
+                new_row = [
+                    uid_str,
+                    row[1] if len(row) > 1 else "",
+                    row[2] if len(row) > 2 else "",
+                    row[3] if len(row) > 3 else "Admin",
+                    "inactive",
+                    row[5] if len(row) > 5 else "",
+                    row[6] if len(row) > 6 else "",
+                    f"Removed by {removed_by}" if removed_by else (row[7] if len(row) > 7 else ""),
+                ]
+                ws.update(values=[new_row], range_name=f"A{idx}:H{idx}", value_input_option="USER_ENTERED")
+                _sheet_admin_ids_cache = None
+                _sheet_admin_roles_cache = None
+                _sheet_admin_cache_ts = 0.0
+                return True
+    except Exception as e:
+        print(f"[sheets] deactivate_admin failed: {e}")
+    return False
 
 
 def get_admins(active_only: bool = True) -> list[dict]:
@@ -1344,36 +1406,64 @@ def get_admins(active_only: bool = True) -> list[dict]:
         return []
 
 
-def _get_sheet_admin_id_set() -> set[int]:
-    global _sheet_admin_ids_cache, _sheet_admin_cache_ts
+def _get_sheet_admin_role_map() -> dict[int, str]:
+    global _sheet_admin_ids_cache, _sheet_admin_roles_cache, _sheet_admin_cache_ts
     now = time.time()
     if (
-        _sheet_admin_ids_cache is not None
+        _sheet_admin_roles_cache is not None
         and (now - _sheet_admin_cache_ts) < _ADMINS_TTL
     ):
-        return _sheet_admin_ids_cache
-    ids: set[int] = set()
+        return _sheet_admin_roles_cache
+    roles: dict[int, str] = {}
     try:
         for r in get_admins(active_only=True):
             raw_id = str(r.get("Admin User ID", "")).strip()
             if raw_id.isdigit():
-                ids.add(int(raw_id))
+                roles[int(raw_id)] = normalize_admin_role(r.get("Role"), default="Admin")
     except Exception:
         pass
-    _sheet_admin_ids_cache = ids
+    _sheet_admin_roles_cache = roles
+    _sheet_admin_ids_cache = set(roles.keys())
     _sheet_admin_cache_ts = now
-    return ids
+    return roles
+
+
+def _get_sheet_admin_id_set() -> set[int]:
+    return set(_get_sheet_admin_role_map().keys())
 
 
 def is_sheet_admin(user_id: int) -> bool:
     return user_id in _get_sheet_admin_id_set()
 
 
+def get_admin_roles_map(include_env: bool = True) -> dict[int, str]:
+    """Return {user_id: canonical_role} for all active Super Admin, Admin, and Finance users."""
+    roles = dict(_get_sheet_admin_role_map())
+    if include_env:
+        for aid in config.ADMIN_IDS:
+            roles[aid] = "Super Admin"
+    return roles
+
+
+def get_admin_role(user_id: int, include_env: bool = True) -> str | None:
+    """Return 'Super Admin', 'Admin', 'Finance', or None if not an active officer."""
+    if not user_id:
+        return None
+    if include_env and user_id in config.ADMIN_IDS:
+        return "Super Admin"
+    return _get_sheet_admin_role_map().get(user_id)
+
+
+def get_admin_ids_by_roles(*roles: str, include_env: bool = True) -> list[int]:
+    """Return sorted unique IDs whose active role matches any of *roles."""
+    wanted = {normalize_admin_role(r) for r in roles}
+    rmap = get_admin_roles_map(include_env=include_env)
+    return sorted(uid for uid, role in rmap.items() if role in wanted)
+
+
 def get_all_admin_ids(include_env: bool = True) -> list[int]:
     """Return sorted unique active admin IDs (config.ADMIN_IDS + Admins Google Sheet)."""
-    ids: set[int] = set(config.ADMIN_IDS) if include_env else set()
-    ids.update(_get_sheet_admin_id_set())
-    return sorted(ids)
+    return sorted(get_admin_roles_map(include_env=include_env).keys())
 
 
 def seed_env_admins():

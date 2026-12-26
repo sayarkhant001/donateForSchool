@@ -16,7 +16,7 @@ import time
 import telebot
 from http.server import BaseHTTPRequestHandler
 
-from lib import broadcast, cert, config, moderation, phash, security, sheets, state
+from lib import broadcast, cert, config, moderation, phash, security, sheets, state, vision
 from lib import messages as MSG
 from lib.drive import upload_screenshot
 from lib.vision import extract_payment_info
@@ -530,52 +530,86 @@ def _category_label(cat: str) -> str:
     return MSG.CATEGORY_LABELS.get(cat, "⚪ အမျိုးအစား မသတ်မှတ်ရသေး")
 
 
-def _build_admin_home_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
-    pending_cnt = len(sheets.get_pending_donations())
-    reports_cnt = len(sheets.get_safety_reports(status_filter="Pending"))
+def _build_admin_home_view(viewer_user_id: int | None = None) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    role = (security.get_admin_role(viewer_user_id) if viewer_user_id else None) or "Super Admin"
+    can_fin = role in ("Super Admin", "Finance")
+    can_grp = role in ("Super Admin", "Admin")
+    is_super = role == "Super Admin"
+
+    pending_cnt = len(sheets.get_pending_donations()) if can_fin else 0
+    reports_cnt = len(sheets.get_safety_reports(status_filter="Pending")) if can_grp else 0
     month_label = sheets.month_tab_name()
-    text = (
-        "👨‍💼 <b>Admin ထိန်းချုပ်ခန်းမ</b>\n"
-        "─────────────────────\n"
-        f"⏳ စိစစ်အတည်ပြုရန် အလှူ - <b>{pending_cnt}</b> ခု\n"
-        f"🚨 စစ်ဆေးရန် သတင်းပို့ချက် - <b>{reports_cnt}</b> ခု\n"
-        f"📆 လက်ရှိလ Google Sheet - <code>{html.escape(month_label)}</code>\n\n"
-        "အသုံးပြုလိုသော လုပ်ဆောင်ချက်ကို ခလုတ်နှိပ်၍ ရွေးချယ်ပေးပါ 👇"
-    )
+
+    role_line = {
+        "Super Admin": "👑 <b>Super Admin</b> (ငွေစာရင်း + Group/Channel အားလုံး)",
+        "Finance": "💳 <b>Finance Officer</b> (ငွေလွှဲစိစစ်ခြင်း & စာရင်းပိုင်းသီးသန့်)",
+        "Admin": "🛡️ <b>Group/Channel Admin</b> (အုပ်စု & လုံခြုံရေး စီမံခန့်ခွဲမှုသီးသန့်)",
+    }.get(role, html.escape(role))
+
+    lines = [
+        "👨‍💼 <b>Admin ထိန်းချုပ်ခန်းမ</b>",
+        "─────────────────────",
+        f"🪪 အဆင့် - {role_line}",
+    ]
+    if can_fin:
+        lines.append(f"⏳ စိစစ်အတည်ပြုရန် အလှူ - <b>{pending_cnt}</b> ခု")
+        lines.append(f"📆 လက်ရှိလ Google Sheet - <code>{html.escape(month_label)}</code>")
+    if can_grp:
+        lines.append(f"🚨 စစ်ဆေးရန် သတင်းပို့ချက် - <b>{reports_cnt}</b> ခု")
+    lines.append("\nအသုံးပြုလိုသော လုပ်ဆောင်ချက်ကို ခလုတ်နှိပ်၍ ရွေးချယ်ပေးပါ 👇")
+    text = "\n".join(lines)
+
     kb = telebot.types.InlineKeyboardMarkup(row_width=2)
+    top_btns = []
+    if can_fin:
+        top_btns.append(
+            telebot.types.InlineKeyboardButton(
+                f"⏳ စိစစ်ရန် ({pending_cnt})",
+                callback_data="adm_pending:0",
+            )
+        )
+    if can_grp:
+        top_btns.append(
+            telebot.types.InlineKeyboardButton(
+                f"🚨 သတင်းပို့ချက်များ ({reports_cnt})",
+                callback_data="adm_reports:0",
+            )
+        )
+    if top_btns:
+        kb.add(*top_btns)
+
     kb.add(
-        telebot.types.InlineKeyboardButton(
-            f"⏳ စိစစ်ရန် ({pending_cnt})",
-            callback_data="adm_pending:0",
+        _make_webapp_button(
+            "📱 Admin WebApp (Zoom + 1-Tap Approve)" if can_fin else "📱 Safety Reports WebApp",
+            mode="admin",
         ),
-        telebot.types.InlineKeyboardButton(
-            f"🚨 သတင်းပို့ချက်များ ({reports_cnt})",
-            callback_data="adm_reports:0",
-        ),
     )
-    kb.add(
-        _make_webapp_button("📱 Admin WebApp (Zoom + 1-Tap Approve)", mode="admin"),
-    )
-    kb.add(
-        telebot.types.InlineKeyboardButton("📑 စာရင်းအင်း", callback_data="adm_stats"),
-        telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
-    )
-    kb.add(
-        telebot.types.InlineKeyboardButton("📢 Broadcast ပို့မည်", callback_data="adm_broadcast"),
-        telebot.types.InlineKeyboardButton("📜 စည်းကမ်းမှတ်တမ်း", callback_data="adm_logs"),
-    )
-    kb.add(
-        telebot.types.InlineKeyboardButton("📂 Group / Channel များ", callback_data="mod_chats"),
-        telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
-    )
-    kb.add(
-        telebot.types.InlineKeyboardButton("🗂️ Admin မှတ်တမ်း", callback_data="adm_admin_logs"),
-        telebot.types.InlineKeyboardButton(f"🏆 {sheets.annual_tab_name()}", callback_data="adm_annual"),
-    )
-    kb.add(
-        telebot.types.InlineKeyboardButton("📆 Sheets & Charts Sync", callback_data="adm_sync_month"),
-        telebot.types.InlineKeyboardButton("⚡ Refresh (ms)", callback_data="adm_refresh"),
-    )
+
+    if can_fin:
+        kb.add(
+            telebot.types.InlineKeyboardButton("📑 စာရင်းအင်း", callback_data="adm_stats"),
+            telebot.types.InlineKeyboardButton("💳 ငွေလွှဲအကောင့်များ", callback_data="adm_accounts"),
+        )
+    if can_grp:
+        kb.add(
+            telebot.types.InlineKeyboardButton("📢 Broadcast ပို့မည်", callback_data="adm_broadcast"),
+            telebot.types.InlineKeyboardButton("📜 စည်းကမ်းမှတ်တမ်း", callback_data="adm_logs"),
+        )
+        kb.add(
+            telebot.types.InlineKeyboardButton("📂 Group / Channel များ", callback_data="mod_chats"),
+            telebot.types.InlineKeyboardButton("➕ Group / Channel ထည့်မည်", callback_data="adm_add_chat"),
+        )
+    if is_super:
+        kb.add(
+            telebot.types.InlineKeyboardButton("👥 အရာရှိများ (Add Admin/Finance)", callback_data="adm_officers"),
+            telebot.types.InlineKeyboardButton("🗂️ Admin မှတ်တမ်း", callback_data="adm_admin_logs"),
+        )
+    if can_fin:
+        kb.add(
+            telebot.types.InlineKeyboardButton(f"🏆 {sheets.annual_tab_name()}", callback_data="adm_annual"),
+            telebot.types.InlineKeyboardButton("📆 Sheets & Charts Sync", callback_data="adm_sync_month"),
+        )
+    kb.add(telebot.types.InlineKeyboardButton("⚡ Refresh (ms)", callback_data="adm_refresh"))
     return text, kb
 
 
@@ -604,6 +638,23 @@ def _build_pending_donation_card(
     ent_fmt = _format_amount_safe(ent_amt_raw)
     ss_fmt = _format_amount_safe(ss_amt_raw) if re.search(r"\d", ss_amt_raw) else "-"
 
+    # Dynamically derive time reliability badge when Sheet note doesn't already include one
+    rel_line = match_note.strip()
+    if not rel_line:
+        rel_eval = vision.assess_receipt_reliability(
+            entered_amount=ent_amt_raw,
+            extracted={
+                "status": "Success" if (re.search(r"\d", ss_amt_raw) and tx_id != "-") else "unknown",
+                "amount": re.sub(r"[^0-9]", "", ss_amt_raw),
+                "transaction_id": "" if tx_id == "-" else tx_id,
+                "date_time": "" if tx_dt == "-" else tx_dt,
+                "to_account": "" if to_acc == "-" else to_acc,
+                "raw_text": f"{ss_amt_raw} {tx_id} {tx_dt}",
+            },
+            submitted_dt=vision.parse_mmt_datetime(sub_at),
+        )
+        rel_line = rel_eval["sheet_note"]
+
     header = (
         f"⏳ <b>စိစစ်အတည်ပြုရန် အလှူ ({index + 1} / {total})</b>"
         if for_tab
@@ -618,19 +669,18 @@ def _build_pending_donation_card(
     text = (
         f"{header}\n"
         f"─────────────────────\n"
+        f"🛡️ စစ်ဆေးမှု      : <b>{html.escape(rel_line)}</b>\n"
         f"📄 Sheet Row      : <code>#{row_num}</code>\n"
         f"🎓 Student ID     : <b>{html.escape(sid)}</b> ({html.escape(cls)})\n"
         f"💳 နည်းလမ်း       : <b>{html.escape(_method_label(method))}</b>\n"
-        f"💰 ကျောင်းသားထည့်ငွေ : <b>{ent_fmt} Ks</b>\n"
-        f"🔎 OCR ဖတ်ရငွေ    : <b>{ss_fmt} Ks</b>\n"
         f"🔢 TX ID          : <code>{html.escape(tx_id)}</code>\n"
+        f"💰 ကျောင်းသားထည့်ငွေ : <b>{ent_fmt} Ks</b> | OCR SS: <b>{ss_fmt} Ks</b>\n"
+        f"📅 ငွေလွှဲချိန် (SS) : <b>{html.escape(tx_dt)}</b>\n"
+        f"🕐 ပေးပို့ချိန် (Sent): {html.escape(sub_at)}\n"
         f"🏦 From → To      : {html.escape(from_acc)} → {html.escape(to_acc)}\n"
-        f"📅 SS အချိန်      : {html.escape(tx_dt)}\n"
-        f"🕐 တင်ချိန်        : {html.escape(sub_at)}\n"
         f"👤 တင်သူ         : {html.escape(sub_by)} (ID: <code>{html.escape(uid_str)}</code>)\n"
         f"📎 ပုံ             : {ss_line}\n"
-        + (f"📌 <i>{html.escape(match_note)}</i>\n" if match_note else "")
-        + "─────────────────────\n"
+        "─────────────────────\n"
         "အတည်ပြုပြီးသည်နှင့် ကျောင်းသားထံ PDF ဂုဏ်ပြုလက်မှတ် အလိုအလျောက် ပေးပို့ပါမည်။"
     )
 
@@ -895,6 +945,165 @@ def _reject_pending_donation(admin_user: telebot.types.User, row_num: int) -> tu
         f"❌ <b>ငြင်းပယ်ပြီး (Rejected)</b>\n"
         f"🎓 Student ID: <b>{html.escape(str(rejected.get('Student ID', '')))}</b> | "
         f"TX: <code>{html.escape(str(rejected.get('Transaction ID', '') or '-'))}</code>"
+    )
+
+
+_OFFICER_ROLE_META = {
+    "Finance": ("💳", "Finance Officer (ငွေစာရင်း & လှူဒါန်းမှုပိုင်းသာ)"),
+    "Admin": ("🛡️", "Admin (Group / Channel စီမံခန့်ခွဲမှုပိုင်းသာ)"),
+    "Super Admin": ("👑", "Super Admin (All Access — Finance + Groups + Notifications အစုံ)"),
+}
+
+
+def _build_choose_officer_role_view() -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    text = (
+        "➕ <b>အရာရှိအသစ် ထည့်သွင်းရန် — အဆင့် (Category) ရွေးချယ်ပါ</b>\n"
+        "─────────────────────\n"
+        "1️⃣ <b>💳 Finance Officer</b> — လှူဒါန်းမှု စိစစ်ခြင်း၊ စာရင်းအင်း၊ ငွေလွှဲအကောင့် နှင့် Sheets ပိုင်းကိုသာ မြင်ရ/စစ်နိုင်သည်။\n"
+        "2️⃣ <b>🛡️ Admin</b> — Group/Channel ထည့်သွင်းခြင်း၊ Broadcast၊ စည်းကမ်းထိန်းသိမ်းရေး နှင့် Safety Reports ကိုသာ မြင်ရ/စီမံနိုင်သည်။\n"
+        "3️⃣ <b>👑 Super Admin</b> — Finance နှင့် Group/Channel နှစ်မျိုးလုံး စီမံနိုင်ပြီး Notification အားလုံး လက်ခံရရှိသည်။\n\n"
+        "👇 ထည့်သွင်းလိုသော အမျိုးအစားကို ရွေးချယ်ပါ -"
+    )
+    kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        telebot.types.InlineKeyboardButton("💳 Finance Officer (ငွေစာရင်းသီးသန့်)", callback_data="off_role:Finance"),
+        telebot.types.InlineKeyboardButton("🛡️ Admin (Group / Channel သီးသန့်)", callback_data="off_role:Admin"),
+        telebot.types.InlineKeyboardButton("👑 Super Admin (အားလုံး + Notification အစုံ)", callback_data="off_role:Super Admin"),
+        telebot.types.InlineKeyboardButton("⬅️ အရာရှိစာရင်းသို့", callback_data="adm_officers"),
+    )
+    return text, kb
+
+
+def _build_officers_list_view(viewer_uid: int) -> tuple[str, telebot.types.InlineKeyboardMarkup]:
+    rmap = sheets.get_admin_roles_map(include_env=True)
+    sheet_recs = {
+        str(r.get("Admin User ID", "")).strip(): r
+        for r in sheets.get_admins(active_only=True)
+        if str(r.get("Admin User ID", "")).strip().isdigit()
+    }
+
+    lines = [
+        f"👥 <b>Bot အရာရှိများ (Super Admin / Admin / Finance — {len(rmap)})</b>",
+        "─────────────────────",
+    ]
+    kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(telebot.types.InlineKeyboardButton("➕ အရာရှိအသစ် ထည့်မည် (Choose Role)", callback_data="adm_add_officer"))
+
+    for uid, role in sorted(rmap.items(), key=lambda x: ({"Super Admin": 0, "Finance": 1, "Admin": 2}.get(x[1], 9), x[0])):
+        icon, _ = _OFFICER_ROLE_META.get(role, ("🛡️", role))
+        rec = sheet_recs.get(str(uid), {})
+        name = str(rec.get("Full Name", "") or rec.get("Username", "") or f"User {uid}")
+        env_badge = " [ENV]" if uid in config.ADMIN_IDS else ""
+        lines.append(f"{icon} <b>{html.escape(name)}</b> (<code>{uid}</code>){env_badge}\n   └─ Role: <b>{html.escape(role)}</b>")
+        if uid != viewer_uid and uid not in config.ADMIN_IDS:
+            kb.add(
+                telebot.types.InlineKeyboardButton(
+                    f"🗑️ ဖယ်မည်: {name[:20]} ({role})",
+                    callback_data=f"off_del:{uid}",
+                )
+            )
+
+    kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
+    return "\n".join(lines), kb
+
+
+def _execute_admin_add_officer(message: telebot.types.Message):
+    """Persist new Finance / Group Admin / Super Admin into Admins sheet."""
+    user_id = message.from_user.id
+    chat_id = message.chat.id
+    role = sheets.normalize_admin_role(state.get_data(user_id).get("new_officer_role"), default="Admin")
+
+    fwd_user = getattr(message, "forward_from", None)
+    if (fwd_user is None or not isinstance(getattr(fwd_user, "id", None), int)) and getattr(message, "forward_origin", None) is not None:
+        fwd_user = getattr(message.forward_origin, "sender_user", None)
+
+    target_uid: int | None = None
+    target_name = ""
+    target_uname = ""
+    fwd_uid = getattr(fwd_user, "id", None) if fwd_user is not None else None
+    if isinstance(fwd_uid, int) and fwd_uid > 0:
+        target_uid = fwd_uid
+        target_name = _display_name(fwd_user)
+        target_uname = getattr(fwd_user, "username", "") or ""
+    else:
+        raw_txt = (getattr(message, "text", None) or "").strip()
+        if raw_txt.isdigit():
+            target_uid = int(raw_txt)
+
+    if not isinstance(target_uid, int) or target_uid <= 0:
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
+        bot.send_message(
+            chat_id,
+            "❌ Telegram User ID (ဂဏန်းသာ) မှန်ကန်စွာ ထည့်သွင်းပါ (သို့မဟုတ် Privacy မပိတ်ထားသော Message ၁ ခုကို Forward ပို့ပါ)။",
+            reply_markup=kb,
+        )
+        return
+
+    if not target_name:
+        try:
+            u_info = bot.get_chat(target_uid)
+            first = getattr(u_info, "first_name", "") or ""
+            last = getattr(u_info, "last_name", "") or ""
+            target_name = f"{first} {last}".strip() or getattr(u_info, "username", "") or f"Officer {target_uid}"
+            target_uname = getattr(u_info, "username", "") or ""
+        except Exception:
+            target_name = f"Officer {target_uid}"
+
+    state.reset(user_id)
+    adder_name = _display_name(message.from_user)
+    ok = sheets.register_or_update_admin(
+        user_id=target_uid,
+        full_name=target_name,
+        username=target_uname,
+        role=role,
+        status="active",
+        added_by=adder_name,
+        notes=f"Added via Bot as {role}",
+    )
+    security.clear_security_caches()
+    sheets.clear_caches()
+    _sync_bot_commands(bot)
+    sheets.log_admin_action(
+        user_id,
+        adder_name,
+        "ADD_OFFICER",
+        f"{target_name} ({target_uid})",
+        f"Role: {role}",
+        "OK" if ok else "Failed",
+    )
+
+    icon, r_desc = _OFFICER_ROLE_META.get(role, ("🛡️", role))
+    kb = telebot.types.InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        telebot.types.InlineKeyboardButton("👥 အရာရှိစာရင်း ကြည့်မည်", callback_data="adm_officers"),
+        telebot.types.InlineKeyboardButton("➕ ထပ်ထည့်မည်", callback_data="adm_add_officer"),
+        telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"),
+    )
+    if not ok:
+        bot.send_message(chat_id, "❌ Google Sheets `Admins` Tab တွင် ထည့်သွင်းမရပါ။", reply_markup=kb)
+        return
+
+    try:
+        bot.send_message(
+            target_uid,
+            f"🎉 <b>မင်္ဂလာပါ {html.escape(target_name)}</b>\n\n"
+            f"သင့်အား {icon} <b>{html.escape(r_desc)}</b> အဖြစ် ခန့်အပ်လိုက်ပါသည်။\n"
+            f"စတင်အသုံးပြုရန် /admin ကို နှိပ်ပါ 👇",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+    bot.send_message(
+        chat_id,
+        f"✅ <b>အရာရှိ ထည့်သွင်းပြီးပါပြီ!</b>\n"
+        f"─────────────────────\n"
+        f"👤 အမည်   : <b>{html.escape(target_name)}</b> (<code>{target_uid}</code>)\n"
+        f"{icon} အဆင့်   : <b>{html.escape(r_desc)}</b>\n"
+        f"📑 မှတ်တမ်း : <code>Admins</code> Sheet တွင် သိမ်းဆည်းပြီး",
+        parse_mode="HTML",
+        reply_markup=kb,
     )
 
 
@@ -1303,9 +1512,9 @@ def handle_my_chat_member(event: telebot.types.ChatMemberUpdated):
         telebot.types.InlineKeyboardButton("📚 အိမ်စာ (0-Cost Guard)", callback_data=f"chat_setcat:{chat.id}:Homework"),
     )
 
-    recipients = set(config.ADMIN_IDS)
+    recipients = set(security.get_notification_recipients("groups"))
     adder_uid = getattr(getattr(event, "from_user", None), "id", None)
-    if adder_uid and security.is_admin(adder_uid):
+    if adder_uid and security.can_manage_groups(adder_uid):
         recipients.add(adder_uid)
 
     for admin_id in recipients:
@@ -1429,11 +1638,12 @@ def cmd_certificate(message: telebot.types.Message):
 
 @bot.message_handler(chat_types=["private"], commands=["admin"])
 def cmd_admin(message: telebot.types.Message):
-    if not security.is_admin(message.from_user.id):
+    uid = message.from_user.id
+    if not security.is_admin(uid):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
     _sync_admin_profile_once(message.from_user)
-    text, kb = _build_admin_home_view()
+    text, kb = _build_admin_home_view(uid)
     bot.send_message(message.chat.id, text, parse_mode="HTML", reply_markup=kb)
 
 
@@ -1442,6 +1652,9 @@ def cmd_stats(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
+    if not security.can_manage_finance(message.from_user.id):
+        bot.send_message(message.chat.id, "⛔ ဤစာရင်းကို Finance / Super Admin များသာ ကြည့်ရှုနိုင်ပါသည်။")
+        return
     bot.send_message(message.chat.id, _build_stats_text(), parse_mode="HTML")
 
 
@@ -1449,6 +1662,9 @@ def cmd_stats(message: telebot.types.Message):
 def cmd_accounts(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    if not security.can_manage_finance(message.from_user.id):
+        bot.send_message(message.chat.id, "⛔ ဤစာရင်းကို Finance / Super Admin များသာ ကြည့်ရှုနိုင်ပါသည်။")
         return
     acct_txt = _build_accounts_text(force_refresh=True)
     kb = telebot.types.InlineKeyboardMarkup()
@@ -1508,6 +1724,9 @@ def cmd_broadcast(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
+    if not security.can_manage_groups(message.from_user.id):
+        bot.send_message(message.chat.id, "⛔ Broadcast လုပ်ဆောင်ချက်သည် Admin / Super Admin များအတွက်သာ ဖြစ်ပါသည်။")
+        return
     text, kb = _build_broadcast_target_view()
     bot.send_message(message.chat.id, text, parse_mode="HTML", reply_markup=kb)
 
@@ -1517,6 +1736,9 @@ def cmd_mod_status(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
+    if not security.can_manage_groups(message.from_user.id):
+        bot.send_message(message.chat.id, "⛔ Group စည်းကမ်းထိန်းသိမ်းရေးသည် Admin / Super Admin များအတွက်သာ ဖြစ်ပါသည်။")
+        return
     _handle_mod_status(message.chat.id)
 
 
@@ -1525,6 +1747,9 @@ def cmd_mod_logs(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
         return
+    if not security.can_manage_groups(message.from_user.id):
+        bot.send_message(message.chat.id, "⛔ Moderation မှတ်တမ်းသည် Admin / Super Admin များအတွက်သာ ဖြစ်ပါသည်။")
+        return
     _handle_mod_logs(message.chat.id)
 
 
@@ -1532,6 +1757,9 @@ def cmd_mod_logs(message: telebot.types.Message):
 def cmd_unmute(message: telebot.types.Message):
     if not security.is_admin(message.from_user.id):
         bot.send_message(message.chat.id, MSG.NOT_ADMIN)
+        return
+    if not security.can_manage_groups(message.from_user.id):
+        bot.send_message(message.chat.id, "⛔ Unmute လုပ်ဆောင်ချက်သည် Admin / Super Admin များအတွက်သာ ဖြစ်ပါသည်။")
         return
     _handle_unmute(message)
 
@@ -1556,7 +1784,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
             return
         _sync_admin_profile_once(call.from_user)
         state.reset(user_id)
-        text, kb = _build_admin_home_view()
+        text, kb = _build_admin_home_view(user_id)
         bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
         return
 
@@ -1565,12 +1793,12 @@ def handle_callback(call: telebot.types.CallbackQuery):
             return
         _sync_admin_profile_once(call.from_user)
         state.reset(user_id)
-        text, kb = _build_admin_home_view()
+        text, kb = _build_admin_home_view(user_id)
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
     if data.startswith("adm_pending:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         raw_page = data.split(":", 1)[1]
         page = int(raw_page) if raw_page.isdigit() else 0
@@ -1584,7 +1812,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("adm_reports:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         raw_page = data.split(":", 1)[1]
         page = int(raw_page) if raw_page.isdigit() else 0
@@ -1598,7 +1826,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("rep_view:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         rid = data.split(":", 1)[1]
         rec = sheets.get_safety_report_by_id(rid)
@@ -1610,7 +1838,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("rep_del:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         rid = data.split(":", 1)[1]
         ok, res_text = moderation.approve_report_removal(
@@ -1629,7 +1857,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("rep_ok:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         rid = data.split(":", 1)[1]
         ok, res_text = moderation.dismiss_safety_report(
@@ -1647,8 +1875,59 @@ def handle_callback(call: telebot.types.CallbackQuery):
             bot.send_message(chat_id, res_text, parse_mode="HTML", reply_markup=kb)
         return
 
+    if data == "adm_officers":
+        if not security.is_super_admin(user_id):
+            return
+        text, kb = _build_officers_list_view(user_id)
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data == "adm_add_officer":
+        if not security.is_super_admin(user_id):
+            return
+        text, kb = _build_choose_officer_role_view()
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
+    if data.startswith("off_role:"):
+        if not security.is_super_admin(user_id):
+            return
+        chosen_role = sheets.normalize_admin_role(data.split(":", 1)[1], default="Admin")
+        state.update_data(user_id, new_officer_role=chosen_role)
+        state.set_step(user_id, "admin_add_officer_id")
+        icon, r_desc = _OFFICER_ROLE_META.get(chosen_role, ("🛡️", chosen_role))
+        kb = telebot.types.InlineKeyboardMarkup()
+        kb.add(telebot.types.InlineKeyboardButton(MSG.CANCEL_BUTTON, callback_data="adm_cancel_input"))
+        bot.send_message(
+            chat_id,
+            f"{icon} <b>ရွေးချယ်ထားသော အဆင့် - {html.escape(r_desc)}</b>\n"
+            f"─────────────────────\n"
+            f"ထည့်သွင်းလိုသူ၏ <b>Telegram User ID</b> (ဂဏန်း) ကို ရိုက်ထည့်ပါ (သို့မဟုတ်) ထိုသူထံမှ Message ၁ ခုကို <b>Forward</b> လုပ်ပေးပို့ပါ 👇\n"
+            f"_(User ID ကို @userinfobot မှ စစ်ဆေးနိုင်ပါသည်)_",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+        return
+
+    if data.startswith("off_del:"):
+        if not security.is_super_admin(user_id):
+            return
+        tgt_s = data.split(":", 1)[1].strip()
+        if tgt_s.isdigit():
+            tgt_id = int(tgt_s)
+            if tgt_id != user_id and tgt_id not in config.ADMIN_IDS:
+                sheets.deactivate_admin(tgt_id, removed_by=_display_name(call.from_user))
+                security.clear_security_caches()
+                sheets.log_admin_action(
+                    user_id, _display_name(call.from_user),
+                    "REMOVE_OFFICER", str(tgt_id), "Deactivated", "OK",
+                )
+        text, kb = _build_officers_list_view(user_id)
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
+        return
+
     if data == "adm_annual":
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         res = sheets.sync_annual_sheet()
         if "error" in res:
@@ -1683,7 +1962,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data == "adm_sync_month":
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         sheets.clear_caches()
         sync_res = sheets.sync_and_decorate_all()
@@ -1733,7 +2012,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("pend_ok:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         row_str = data.split(":", 1)[1]
         if not row_str.isdigit():
@@ -1749,7 +2028,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("pend_edit:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         row_str = data.split(":", 1)[1]
         if not row_str.isdigit():
@@ -1777,7 +2056,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("pend_rej:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         row_str = data.split(":", 1)[1]
         if not row_str.isdigit():
@@ -1793,7 +2072,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data == "adm_stats":
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
@@ -1801,7 +2080,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data == "adm_accounts":
-        if not security.is_admin(user_id):
+        if not security.can_manage_finance(user_id):
             return
         kb = telebot.types.InlineKeyboardMarkup(row_width=2)
         kb.add(
@@ -1845,7 +2124,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data == "adm_logs":
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
@@ -1853,7 +2132,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data == "adm_admin_logs":
-        if not security.is_admin(user_id):
+        if not security.is_super_admin(user_id):
             return
         kb = telebot.types.InlineKeyboardMarkup()
         kb.add(telebot.types.InlineKeyboardButton("🏠 Admin မီနူး", callback_data="adm_home"))
@@ -1861,14 +2140,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data == "adm_broadcast":
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         text, kb = _build_broadcast_target_view()
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
     if data.startswith("bc_target:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         target = data.split(":", 1)[1]
         state.update_data(user_id, bc_target=target)
@@ -1885,14 +2164,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data == "adm_add_chat":
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         text, kb = _build_add_chat_view()
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
     if data == "adm_register_chat":
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         state.set_step(user_id, "admin_register_chat")
         kb = telebot.types.InlineKeyboardMarkup()
@@ -1909,14 +2188,14 @@ def handle_callback(call: telebot.types.CallbackQuery):
 
     # ── Registered Groups/Channels Category Management ────────────────────────
     if data == "mod_chats":
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         text, kb = _build_mod_chats_view()
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=kb)
         return
 
     if data.startswith("chat_view:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         target_id = data.split(":", 1)[1]
         text, kb = _build_chat_category_view(target_id, show_back=True)
@@ -1924,7 +2203,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("chat_setcat:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         _, target_id, category = data.split(":", 2)
         if category in sheets.CHAT_CATEGORIES:
@@ -1942,7 +2221,7 @@ def handle_callback(call: telebot.types.CallbackQuery):
         return
 
     if data.startswith("chat_remove:"):
-        if not security.is_admin(user_id):
+        if not security.can_manage_groups(user_id):
             return
         target_id = data.split(":", 1)[1]
         sheets.remove_monitored_chat(target_id)
@@ -2152,19 +2431,20 @@ def handle_text(message: telebot.types.Message):
             return
         _sync_admin_profile_once(message.from_user)
         state.reset(user_id)
-        bot.send_message(
-            chat_id,
-            "👨‍💼 Admin ထိန်းချုပ်ခန်းမ",
-            reply_markup=telebot.types.ReplyKeyboardRemove(),
-        )
-        p_text, p_kb = _build_admin_home_view()
+        _safe_delete(chat_id, processing_msg.message_id)
+        p_text, p_kb = _build_admin_home_view(user_id)
         bot.send_message(chat_id, p_text, parse_mode="HTML", reply_markup=p_kb)
         return
 
     step = state.get_step(user_id)
 
+    # ── Super Admin: add Finance / Group Admin / Super Admin officer ──────────
+    if step == "admin_add_officer_id" and security.is_super_admin(user_id):
+        _execute_admin_add_officer(message)
+        return
+
     # ── Admin pending amount override & confirm ───────────────────────────────
-    if step == "admin_edit_amount" and security.is_admin(user_id):
+    if step == "admin_edit_amount" and security.can_manage_finance(user_id):
         amount_raw = re.sub(r"[^0-9]", "", text)
         if not amount_raw or int(amount_raw) <= 0:
             bot.send_message(chat_id, MSG.INVALID_AMOUNT)
@@ -2182,11 +2462,11 @@ def handle_text(message: telebot.types.Message):
         return
 
     # ── Admin broadcast input (text) ──────────────────────────────────────────
-    if step == "admin_broadcast" and security.is_admin(user_id):
+    if step == "admin_broadcast" and security.can_manage_groups(user_id):
         _execute_admin_broadcast(message)
         return
 
-    if step == "admin_register_chat" and security.is_admin(user_id):
+    if step == "admin_register_chat" and security.can_manage_groups(user_id):
         _execute_admin_register_chat(message)
         return
 
@@ -2265,11 +2545,11 @@ def handle_photo(message: telebot.types.Message):
     chat_id = message.chat.id
     step    = state.get_step(user_id)
 
-    if step == "admin_broadcast" and security.is_admin(user_id):
+    if step == "admin_broadcast" and security.can_manage_groups(user_id):
         _execute_admin_broadcast(message)
         return
 
-    if step == "admin_register_chat" and security.is_admin(user_id):
+    if step == "admin_register_chat" and security.can_manage_groups(user_id):
         _execute_admin_register_chat(message)
         return
 
@@ -2299,23 +2579,10 @@ def handle_photo(message: telebot.types.Message):
         file_info   = bot.get_file(photo.file_id)
         image_bytes = bot.download_file(file_info.file_path)
 
-        # ── OCR extraction ────────────────────────────────────────────────────
+        # ── OCR extraction (allow blurry / phone-shot photos through to Manual Review!)
         extracted = extract_payment_info(image_bytes)
 
-        if "error" in extracted:
-            err_detail = extracted.get("error", "unknown")
-            print(f"[handler] OCR extraction error: {err_detail}")
-            _safe_delete(chat_id, processing_msg.message_id)
-            bot.send_message(
-                chat_id,
-                f"{MSG.EXTRACTION_FAILED}\n<code>{html.escape(err_detail[:200])}</code>",
-                parse_mode="HTML",
-            )
-            state.set_step(user_id, "waiting_screenshot")
-            return
-
-        # ── Status check ───────────────────────────────────────────────────────
-        if extracted.get("status") != "Success":
+        if extracted.get("status") == "Failed":
             _safe_delete(chat_id, processing_msg.message_id)
             bot.send_message(chat_id, MSG.NOT_SUCCESS.format(
                 status=extracted.get("status", "unknown")
@@ -2357,9 +2624,22 @@ def handle_photo(message: telebot.types.Message):
         ss_center_dhash = integrity.get("center_dhash", "")
         edit_flags = integrity.get("edit_flags", [])
 
-        # ── Account verification & clean recipient normalization ──────────────
+        # ── Receipt Reliability Evaluation (TX ID, Amount, Time <= SS sent time, Blurry Check)
+        reliability = vision.assess_receipt_reliability(
+            entered_amount=str(entered_amount),
+            extracted=extracted,
+            expected_account=account_number,
+            submitted_dt=sheets._mmt_now(),
+            edit_flags=edit_flags,
+        )
+
+        # Reject only when receipt was clearly readable AND explicitly points to a different account
         to_account = extracted.get("to_account", "")
-        if not _accounts_match(account_number, extracted):
+        if (
+            not reliability["is_blurry_or_unreadable"]
+            and extracted.get("status") == "Success"
+            and not _accounts_match(account_number, extracted)
+        ):
             _safe_delete(chat_id, processing_msg.message_id)
             bot.send_message(chat_id, MSG.WRONG_ACCOUNT.format(
                 expected=account_number,
@@ -2391,6 +2671,7 @@ def handle_photo(message: telebot.types.Message):
             screenshot_link= screenshot_link,
             submitted_by   = username,
             user_id        = user_id,
+            match_note     = reliability["sheet_note"],
         )
 
         if not saved:
@@ -2414,7 +2695,14 @@ def handle_photo(message: telebot.types.Message):
 
         _safe_delete(chat_id, processing_msg.message_id)
 
-        if not ss_amount or not tx_id:
+        if reliability["is_blurry_or_unreadable"]:
+            bot.send_message(
+                chat_id,
+                "📸 <b>ပုံမှုန်ဝါးနေခြင်း (သို့) အခြားဖုန်းမျက်နှာပြင်မှ ရိုက်ထားပုံဖြစ်၍ Bot မှ အပြည့်အဝ မဖတ်နိုင်ပါ</b>\n\n"
+                "သို့သော် Finance / Admin များထံ ပုံကို တိုက်ရိုက်ပေးပို့ထားပြီး ဖြစ်ပါသဖြင့် Admin မှ ပုံကြည့်၍ ကိုယ်တိုင် စစ်ဆေးအတည်ပြုပေးပါမည် 🙏",
+                parse_mode="HTML",
+            )
+        elif not ss_amount or not tx_id:
             raw_text = extracted.get("raw_text", "No raw text")
             bot.send_message(
                 chat_id,
@@ -2444,7 +2732,7 @@ def handle_photo(message: telebot.types.Message):
         if ss_amount and entered_amount and str(ss_amount).strip() != str(entered_amount).strip():
             bot.send_message(chat_id, MSG.AMOUNT_NOTE)
 
-        # ── Notify active admins immediately with 1-tap Pending Verification Card ──
+        # ── Notify Finance Officers + Super Admins ONLY (never Group-only Admins!) ─
         try:
             pending_list = sheets.get_pending_donations()
             latest_pending = None
@@ -2459,12 +2747,27 @@ def handle_photo(message: telebot.types.Message):
                     total=len(pending_list),
                     for_tab=False,
                 )
-                if edit_flags:
-                    alert_text += (
-                        f"\n\n🛡️ <b>Anti-Edit Check:</b> "
-                        f"<code>{html.escape(', '.join(edit_flags))}</code>"
+                extra_diag = []
+                if reliability["issues"]:
+                    extra_diag.append(
+                        f"📋 <b>စစ်ဆေးတွေ့ရှိချက်:</b>\n"
+                        + "\n".join(f"  • {html.escape(iss)}" for iss in reliability["issues"])
                     )
-                for aid in sheets.get_all_admin_ids():
+                extra_diag.append(f"💡 <i>{html.escape(reliability['admin_guidance'])}</i>")
+                alert_text += "\n\n" + "\n".join(extra_diag)
+
+                finance_recipients = security.get_notification_recipients("finance")
+                needs_photo_watch = reliability["status"] != "RELIABLE"
+                for aid in finance_recipients:
+                    if needs_photo_watch and getattr(photo, "file_id", None):
+                        try:
+                            bot.send_photo(
+                                aid,
+                                photo.file_id,
+                                caption=f"👁️ Manual Check Receipt Preview — Row #{latest_pending.get('row_num', '-')}",
+                            )
+                        except Exception:
+                            pass
                     try:
                         bot.send_message(
                             aid,
@@ -2632,11 +2935,17 @@ class handler(BaseHTTPRequestHandler):
                     self._send(200, json.dumps(webapp_mod.build_bootstrap_payload(auth), ensure_ascii=False))
                     return
                 if action == "proxy_image":
-                    if not security.is_admin(auth["user_id"]):
-                        self._send(403, json.dumps({"ok": False, "error": "Admin access required"}))
-                        return
                     kind = (qs.get("kind", [""])[0] or "").strip()
                     ref = (qs.get("ref", [""])[0] or "").strip()
+                    uid = int(auth["user_id"])
+                    allowed = (
+                        security.can_manage_finance(uid) if kind == "drive"
+                        else security.can_manage_groups(uid) if kind == "tg"
+                        else security.is_admin(uid)
+                    )
+                    if not allowed:
+                        self._send(403, json.dumps({"ok": False, "error": "Insufficient role for image access"}))
+                        return
                     raw_img, mime = webapp_mod._fetch_proxy_image(kind, ref)
                     if not raw_img:
                         self._send(404, json.dumps({"ok": False, "error": "Image unavailable"}))

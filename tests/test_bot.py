@@ -2141,6 +2141,234 @@ class TestEnterpriseUpgrades(unittest.TestCase):
         self.assertEqual(u_wa.status_code, 200)
         self.assertTrue(json.loads(u_wa.wfile.getvalue().decode("utf-8"))["ok"])
 
+    def test_receipt_reliability_verdicts_and_blurry_phone_photo_manual_queue(self):
+        from datetime import datetime, timedelta, timezone
+        from lib import vision, sheets, state
+        from api import index as app
+
+        mmt = timezone(timedelta(hours=6, minutes=30))
+        sent_dt = datetime(2026, 12, 26, 14, 30, 0, tzinfo=mmt)
+
+        # 1. Earlier transaction time & exact amount -> RELIABLE
+        rel_ok = vision.assess_receipt_reliability(
+            entered_amount="50000",
+            extracted={
+                "status": "Success",
+                "amount": "50000",
+                "transaction_id": "KBZ900112233",
+                "date_time": "2026-12-26 01:15:00 PM MMT",
+                "to_account": "09123456789",
+                "found_accounts": ["09123456789"],
+                "raw_text": "KBZPay Success 50,000 Ks",
+            },
+            expected_account="09123456789",
+            submitted_dt=sent_dt,
+        )
+        self.assertTrue(rel_ok["is_reliable"])
+        self.assertEqual(rel_ok["status"], "RELIABLE")
+        self.assertTrue(rel_ok["amount_ok"])
+        self.assertTrue(rel_ok["time_ok"])
+
+        # 2. Wrong amount + future timestamp -> CHECK_MISMATCH naming exact wrong fields
+        rel_bad = vision.assess_receipt_reliability(
+            entered_amount="50000",
+            extracted={
+                "status": "Success",
+                "amount": "35000",
+                "transaction_id": "KBZ900112244",
+                "date_time": "2026-12-27 04:00:00 PM MMT",
+                "to_account": "09123456789",
+                "found_accounts": ["09123456789"],
+                "raw_text": "KBZPay Success 35,000 Ks",
+            },
+            expected_account="09123456789",
+            submitted_dt=sent_dt,
+        )
+        self.assertEqual(rel_bad["status"], "CHECK_MISMATCH")
+        joined_issues = " ".join(rel_bad["issues"])
+        self.assertIn("ပမာဏ", joined_issues)
+        self.assertIn("ငွေလွှဲချိန်", joined_issues)
+
+        # 3. Blurry / shot by another phone -> queues for Finance/Admin manual watch & approval!
+        fake_bot = MagicMock()
+        fake_bot.get_file.return_value = MagicMock(file_path="photos/blurry_phone.jpg")
+        fake_bot.download_file.return_value = b"not-an-image-blurry-stub"
+        fake_bot.send_message.side_effect = lambda cid, txt, **kw: MagicMock(message_id=910)
+        app.bot = fake_bot
+
+        uid = 777555
+        state.set_step(uid, "waiting_screenshot")
+        state.update_data(
+            uid,
+            student_id="G10B007",
+            class_name="Grade 10",
+            method="KBZPay",
+            entered_amount="45000",
+            account_name="Sayar Khant",
+            account_number="09123456789",
+        )
+        blurry_msg = _make_message(chat_type="private", chat_id=uid, user_id=uid, first_name="Mg Aye")
+        blurry_msg.photo = [MagicMock(file_id="blur_photo_fid_99", file_size=2400)]
+
+        with patch("api.index.extract_payment_info", return_value={
+            "payment_type": "unknown",
+            "status": "unknown",
+            "amount": "",
+            "from_account": "",
+            "to_account": "",
+            "found_accounts": [],
+            "transaction_id": "",
+            "date_time": "",
+            "raw_text": "",
+            "error": "OCR blurred / low contrast",
+        }), patch("api.index.upload_screenshot", return_value="https://drive.google.com/file/d/blur_drive_1/view"):
+            app.handle_photo(blurry_msg)
+
+        # Must NOT lose the submission; saved as Pending + admins notified with photo preview & watch guidance!
+        pending = sheets.get_pending_donations()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["Student ID"], "G10B007")
+        self.assertIn("မှုန်ဝါး", pending[0]["Amount Match"])
+        fake_bot.send_photo.assert_called()
+        admin_card_txts = [
+            str(c[0][1]) for c in fake_bot.send_message.call_args_list
+            if c[0][0] in (999001, 999002)
+        ]
+        self.assertTrue(
+            any("TX ID" in t and "45,000 Ks" in t and "မှုန်ဝါး" in t for t in admin_card_txts),
+            admin_card_txts,
+        )
+
+    def test_role_based_admin_finance_and_officer_category_management(self):
+        from lib import security, sheets, state
+        from api import index as app, webapp as webapp_mod
+
+        fake_bot = MagicMock()
+        fake_bot.get_chat.return_value = MagicMock(first_name="Officer", last_name="Test", username="officer_u")
+        app.bot = fake_bot
+
+        super_uid = 999001
+        fin_uid = 444001
+        grp_uid = 444002
+
+        # 1. Super Admin adds Finance Officer (444001) & Group Admin (444002) choosing role category first!
+        app.handle_callback(MagicMock(
+            id="cb_off_list",
+            from_user=_make_user(super_uid, "Super", "Admin", "sa"),
+            message=MagicMock(chat=MagicMock(id=super_uid, type="private"), message_id=960),
+            data="adm_officers",
+        ))
+        app.handle_callback(MagicMock(
+            id="cb_add_off",
+            from_user=_make_user(super_uid, "Super", "Admin", "sa"),
+            message=MagicMock(chat=MagicMock(id=super_uid, type="private"), message_id=960),
+            data="adm_add_officer",
+        ))
+        role_menu_txt = fake_bot.edit_message_text.call_args[0][0]
+        self.assertIn("Finance", role_menu_txt)
+        self.assertIn("Super Admin", role_menu_txt)
+
+        # Choose Finance -> enter user ID 444001
+        app.handle_callback(MagicMock(
+            id="cb_rf",
+            from_user=_make_user(super_uid, "Super", "Admin", "sa"),
+            message=MagicMock(chat=MagicMock(id=super_uid, type="private"), message_id=960),
+            data="off_role:Finance",
+        ))
+        self.assertEqual(state.get_step(super_uid), "admin_add_officer_id")
+        app.handle_text(_make_message(text=str(fin_uid), chat_type="private", chat_id=super_uid, user_id=super_uid))
+
+        # Choose Admin -> forward message from user 444002
+        app.handle_callback(MagicMock(
+            id="cb_ra",
+            from_user=_make_user(super_uid, "Super", "Admin", "sa"),
+            message=MagicMock(chat=MagicMock(id=super_uid, type="private"), message_id=961),
+            data="off_role:Admin",
+        ))
+        fwd_msg = _make_message(text="hello", chat_type="private", chat_id=super_uid, user_id=super_uid)
+        fwd_msg.forward_from = _make_user(grp_uid, "Daw", "Mya", "grpadmin")
+        app.handle_text(fwd_msg)
+
+        # Verify persisted roles & preserved role when syncing profile!
+        self.assertEqual(security.get_admin_role(super_uid), "Super Admin")
+        self.assertEqual(security.get_admin_role(fin_uid), "Finance")
+        self.assertEqual(security.get_admin_role(grp_uid), "Admin")
+        app._synced_admin_profiles.discard(fin_uid)
+        app._sync_admin_profile_once(_make_user(fin_uid, "U Finance", "", "fin"))
+        self.assertEqual(security.get_admin_role(fin_uid), "Finance")
+
+        # Notification isolation: Finance gets finance alerts; Admin gets group alerts; Super Admin gets BOTH!
+        fin_recips = security.get_notification_recipients("finance")
+        grp_recips = security.get_notification_recipients("groups")
+        self.assertIn(fin_uid, fin_recips)
+        self.assertIn(super_uid, fin_recips)
+        self.assertNotIn(grp_uid, fin_recips)
+
+        self.assertIn(grp_uid, grp_recips)
+        self.assertIn(super_uid, grp_recips)
+        self.assertNotIn(fin_uid, grp_recips)
+
+        # Finance home shows Payments ONLY; Group Admin home shows Groups ONLY; Super Admin sees Officers!
+        fin_txt, fin_kb = app._build_admin_home_view(fin_uid)
+        fin_cbs = {b.callback_data for row in fin_kb.keyboard for b in row if getattr(b, "callback_data", None)}
+        self.assertIn("adm_pending:0", fin_cbs)
+        self.assertIn("adm_accounts", fin_cbs)
+        self.assertNotIn("mod_chats", fin_cbs)
+        self.assertNotIn("adm_reports:0", fin_cbs)
+        self.assertNotIn("adm_officers", fin_cbs)
+
+        grp_txt, grp_kb = app._build_admin_home_view(grp_uid)
+        grp_cbs = {b.callback_data for row in grp_kb.keyboard for b in row if getattr(b, "callback_data", None)}
+        self.assertIn("mod_chats", grp_cbs)
+        self.assertIn("adm_reports:0", grp_cbs)
+        self.assertNotIn("adm_pending:0", grp_cbs)
+        self.assertNotIn("adm_accounts", grp_cbs)
+        self.assertNotIn("adm_officers", grp_cbs)
+
+        _, sa_kb = app._build_admin_home_view(super_uid)
+        sa_cbs = {b.callback_data for row in sa_kb.keyboard for b in row if getattr(b, "callback_data", None)}
+        self.assertIn("adm_pending:0", sa_cbs)
+        self.assertIn("mod_chats", sa_cbs)
+        self.assertIn("adm_officers", sa_cbs)
+
+        # Mini App bootstrap & action RBAC
+        sheets.append_donation("G10R01", "Grade 10", "KBZPay", "20000", "20000", "2026-12-26 10:00", "0900", "09123456789", "TXR01", "https://drive.google.com/file/d/rbacid000001/view", "stu", 888900)
+        rid = sheets.create_safety_report(-100777888999, "HW Group", "Homework", 888900, "stu", 77, "photo", "fid77", "0" * 16, "0-cost flag")
+
+        fin_boot = webapp_mod.build_bootstrap_payload({"user_id": fin_uid, "user": {"first_name": "Fin"}})
+        self.assertEqual(fin_boot["viewer"]["role"], "Finance")
+        self.assertTrue(fin_boot["viewer"]["can_finance"])
+        self.assertFalse(fin_boot["viewer"]["can_groups"])
+        self.assertEqual(len(fin_boot["pending_donations"]), 1)
+        self.assertEqual(fin_boot["safety_reports"], [])
+        st_fin_rep, _ = webapp_mod.handle_webapp_action(
+            {"user_id": fin_uid, "user": {"first_name": "Fin"}},
+            {"action": "delete_report_media", "report_id": rid},
+        )
+        self.assertEqual(st_fin_rep, 403)
+
+        grp_boot = webapp_mod.build_bootstrap_payload({"user_id": grp_uid, "user": {"first_name": "Grp"}})
+        self.assertEqual(grp_boot["viewer"]["role"], "Admin")
+        self.assertFalse(grp_boot["viewer"]["can_finance"])
+        self.assertTrue(grp_boot["viewer"]["can_groups"])
+        self.assertEqual(grp_boot["pending_donations"], [])
+        self.assertEqual(len(grp_boot["safety_reports"]), 1)
+        st_grp_fin, _ = webapp_mod.handle_webapp_action(
+            {"user_id": grp_uid, "user": {"first_name": "Grp"}},
+            {"action": "confirm_donation", "row_num": 2},
+        )
+        self.assertEqual(st_grp_fin, 403)
+
+        # Deactivating officer revokes access cleanly
+        app.handle_callback(MagicMock(
+            id="cb_odel",
+            from_user=_make_user(super_uid, "Super", "Admin", "sa"),
+            message=MagicMock(chat=MagicMock(id=super_uid, type="private"), message_id=962),
+            data=f"off_del:{grp_uid}",
+        ))
+        self.assertIsNone(security.get_admin_role(grp_uid))
+        self.assertFalse(security.can_manage_groups(grp_uid))
+
 
 if __name__ == "__main__":
     unittest.main()
