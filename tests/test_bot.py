@@ -2386,6 +2386,7 @@ class TestEnterpriseUpgrades(unittest.TestCase):
         self.assertIn("Yesagyo Federal High School (Online)", MSG.DEFAULT_WELCOME)
         self.assertIn("လစဉ်", MSG.DEFAULT_WELCOME)
         self.assertIn("စတင်လှူဒါန်းမည်", MSG.DEFAULT_WELCOME)
+        self.assertNotIn("အခြား ဝန်ဆောင်မှုများ", MSG.DEFAULT_WELCOME)
         self.assertNotIn("📊", MSG.DEFAULT_WELCOME)
 
         # Ensure _send_welcome sends with parse_mode='HTML' and inline student buttons
