@@ -72,6 +72,9 @@ _accounts_cache: list[dict] | None = None
 _accounts_cache_ts: float = 0.0
 _sheet_meta_cache: tuple[int, float, dict] | None = None
 _dirty_chart_sids: set[int] = set()
+_worksheet_cache: dict[tuple[int, str], tuple[float, gspread.Worksheet]] = {}
+_WORKSHEET_TTL = 30.0
+_batch_rows_cache: dict[str, list[list[str]]] | None = None
 _donations_header_checked: bool = False
 _known_chats_cache: dict[str, tuple[str, str, str]] = {}
 _mod_settings_cache: dict[str, tuple[float, dict]] = {}
@@ -171,6 +174,7 @@ def clear_caches():
     _accounts_cache_ts = 0.0
     _sheet_meta_cache = None
     _dirty_chart_sids.clear()
+    _worksheet_cache.clear()
     _donations_header_checked = False
     _known_chats_cache.clear()
     _mod_settings_cache.clear()
@@ -215,19 +219,49 @@ def _get_spreadsheet() -> gspread.Spreadsheet:
     return _spreadsheet
 
 
+def _preload_worksheets(ss: gspread.Spreadsheet) -> dict[str, gspread.Worksheet]:
+    """Load all existing worksheet handles in a single API call and populate _worksheet_cache."""
+    now = time.time()
+    ss_key = id(ss)
+    out: dict[str, gspread.Worksheet] = {}
+    try:
+        for ws in ss.worksheets():
+            _worksheet_cache[(ss_key, ws.title)] = (now, ws)
+            out[ws.title] = ws
+    except Exception:
+        pass
+    return out
+
+
 def get_sheet(name: str) -> gspread.Worksheet:
-    return _get_spreadsheet().worksheet(name)
+    ss = _get_spreadsheet()
+    key = (id(ss), name)
+    now = time.time()
+    cached = _worksheet_cache.get(key)
+    if cached and (now - cached[0]) < _WORKSHEET_TTL:
+        return cached[1]
+    ws = ss.worksheet(name)
+    _worksheet_cache[key] = (now, ws)
+    return ws
 
 
 def _ensure_tab(name: str, headers: list[str]) -> gspread.Worksheet:
-    """Create a sheet tab with headers if it doesn't exist."""
+    """Create a sheet tab with headers if it doesn't exist, reusing _worksheet_cache."""
     ss = _get_spreadsheet()
+    key = (id(ss), name)
+    now = time.time()
+    cached = _worksheet_cache.get(key)
+    if cached and (now - cached[0]) < _WORKSHEET_TTL:
+        return cached[1]
     try:
-        return ss.worksheet(name)
+        ws = ss.worksheet(name)
     except gspread.WorksheetNotFound:
         ws = ss.add_worksheet(title=name, rows=1000, cols=max(len(headers), 4))
         ws.append_row(headers, value_input_option="USER_ENTERED")
-        return ws
+        if _batch_rows_cache is not None:
+            _batch_rows_cache[name] = [[str(h) for h in headers]]
+    _worksheet_cache[key] = (now, ws)
+    return ws
 
 
 # Ordered list of supported payment methods and their column names
@@ -244,6 +278,23 @@ _ACCOUNTS_HEADERS = [
 ]
 
 
+def _prefetch_batch_rows(ss: gspread.Spreadsheet, tab_names: list[str]):
+    """Read multiple worksheets in ONE Google Sheets values_batch_get call (falls back cleanly if mocked)."""
+    global _batch_rows_cache
+    if not hasattr(ss, "values_batch_get") or not tab_names:
+        return
+    try:
+        ranges = [f"'{t}'!A:R" for t in tab_names]
+        resp = ss.values_batch_get(ranges, params={"valueRenderOption": "FORMATTED_VALUE"})
+        cache: dict[str, list[list[str]]] = {}
+        for tab_name, vr in zip(tab_names, resp.get("valueRanges", [])):
+            cache[tab_name] = vr.get("values", [])
+        if cache:
+            _batch_rows_cache = cache
+    except Exception:
+        pass
+
+
 def _read_table(
     ws: gspread.Worksheet,
     anchor_header: str,
@@ -255,7 +306,11 @@ def _read_table(
     and plain/test sheets (header at row 1).
     Returns: (1based_header_row_num, headers_list, all_rows)
     """
-    all_rows = ws.get_all_values()
+    title = getattr(ws, "title", None)
+    if _batch_rows_cache is not None and title in _batch_rows_cache:
+        all_rows = [list(r) for r in _batch_rows_cache[title]]
+    else:
+        all_rows = ws.get_all_values()
     if not all_rows:
         return 1, list(default_headers), []
     target = anchor_header.strip().lower()
@@ -284,39 +339,53 @@ def _table_records(
     return out
 
 
-def setup_sheets():
+def setup_sheets() -> dict:
     """Ensure all required tabs, upgraded headers, Admins tab, monthly sheets, and uniform decoration exist."""
+    global _batch_rows_cache
     ss = _get_spreadsheet()
-    ws_don = _ensure_tab(_DONATIONS_SHEET, _DONATIONS_HEADERS)
-    _ensure_donations_n_header(ws_don)
-
-    _ensure_tab(_ADMINS_SHEET, _ADMINS_HEADERS)
-    _ensure_tab(_ACCOUNTS_SHEET, _ACCOUNTS_HEADERS)
-    _ensure_tab(_SETTINGS_SHEET, _SETTINGS_HEADERS)
-    _ensure_tab(_USERS_SHEET, _USERS_HEADERS)
-    _ensure_tab(_CHATS_SHEET, _CHATS_HEADERS)
-    _ensure_tab(_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS)
-    _ensure_tab(_MOD_LOGS_SHEET, _MOD_LOGS_HEADERS)
-    _ensure_tab(_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS)
+    existing_map = _preload_worksheets(ss)
+    core_tabs = [
+        (_DONATIONS_SHEET, _DONATIONS_HEADERS),
+        (_ADMINS_SHEET, _ADMINS_HEADERS),
+        (_ACCOUNTS_SHEET, _ACCOUNTS_HEADERS),
+        (_SETTINGS_SHEET, _SETTINGS_HEADERS),
+        (_USERS_SHEET, _USERS_HEADERS),
+        (_CHATS_SHEET, _CHATS_HEADERS),
+        (_MOD_SETTINGS_SHEET, _MOD_SETTINGS_HEADERS),
+        (_MOD_LOGS_SHEET, _MOD_LOGS_HEADERS),
+        (_ADMIN_LOGS_SHEET, _ADMIN_LOGS_HEADERS),
+    ]
+    for t_name, t_hdrs in core_tabs:
+        _ensure_tab(t_name, t_hdrs)
 
     # Remove default empty Sheet1 tab if present
-    try:
-        ws_blank = ss.worksheet("Sheet1")
-        if len(ss.worksheets()) > 1:
-            vals = ws_blank.get_all_values()
-            if not vals or not any(any(str(c).strip() for c in r) for r in vals):
-                ss.del_worksheet(ws_blank)
-    except Exception:
-        pass
+    if "Sheet1" in existing_map or not existing_map:
+        try:
+            ws_blank = existing_map.get("Sheet1") or ss.worksheet("Sheet1")
+            if len(ss.worksheets()) > 1:
+                vals = ws_blank.get_all_values()
+                if not vals or not any(any(str(c).strip() for c in r) for r in vals):
+                    ss.del_worksheet(ws_blank)
+                    _worksheet_cache.pop((id(ss), "Sheet1"), None)
+        except Exception:
+            pass
 
+    sync_res: dict = {"decorated": [], "synced_months": [], "synced_annuals": []}
     try:
-        seed_env_admins()
-    except Exception as e:
-        print(f"[sheets] seed_env_admins skipped: {e}")
-    try:
-        decorate_all_sheets()
-    except Exception as e:
-        print(f"[sheets] decorate_all_sheets skipped: {e}")
+        try:
+            seed_env_admins()
+        except Exception as e:
+            print(f"[sheets] seed_env_admins skipped: {e}")
+        _prefetch_batch_rows(ss, [t_name for t_name, _ in core_tabs])
+        ws_don = get_sheet(_DONATIONS_SHEET)
+        _ensure_donations_n_header(ws_don)
+        try:
+            sync_res = _sync_and_decorate_internal(ss=ss, skip_preload=True)
+        except Exception as e:
+            print(f"[sheets] decorate_all_sheets skipped: {e}")
+    finally:
+        _batch_rows_cache = None
+    return sync_res
 
 
 def _col_letter(n: int) -> str:
@@ -2163,13 +2232,19 @@ def _write_decorated_tab(
         2 + len(summary_rows) + 2
     )  # row1 + row2 + summaries + spacer + headerRow
     created = False
-    try:
-        ws = ss.worksheet(tab_title)
-    except gspread.WorksheetNotFound:
-        ws = ss.add_worksheet(
-            title=tab_title, rows=max(min_rows, len(grid) + 50), cols=max(num_cols, 16)
-        )
-        created = True
+    ss_key = (id(ss), tab_title)
+    cached_ws = _worksheet_cache.get(ss_key)
+    if cached_ws and (time.time() - cached_ws[0]) < _WORKSHEET_TTL:
+        ws = cached_ws[1]
+    else:
+        try:
+            ws = ss.worksheet(tab_title)
+        except gspread.WorksheetNotFound:
+            ws = ss.add_worksheet(
+                title=tab_title, rows=max(min_rows, len(grid) + 50), cols=max(num_cols, 16)
+            )
+            created = True
+        _worksheet_cache[ss_key] = (time.time(), ws)
 
     if getattr(ws, "col_count", num_cols) < max(
         num_cols, 16 if chart_builders else num_cols
@@ -2213,6 +2288,8 @@ def _write_decorated_tab(
         range_name=f"A1:{end_col}{len(grid)}",
         value_input_option="USER_ENTERED",
     )
+    if _batch_rows_cache is not None:
+        _batch_rows_cache[tab_title] = [list(r) for r in grid]
     _apply_sheet_theme(
         ss=ss,
         ws=ws,
@@ -3404,15 +3481,21 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
         )
 
         created = False
-        try:
-            ws_m = ss.worksheet(tab_title)
-        except gspread.WorksheetNotFound:
-            ws_m = ss.add_worksheet(
-                title=tab_title,
-                rows=max(200, len(grid) + 50),
-                cols=len(_DONATIONS_HEADERS),
-            )
-            created = True
+        ss_key_m = (id(ss), tab_title)
+        cached_m = _worksheet_cache.get(ss_key_m)
+        if cached_m and (time.time() - cached_m[0]) < _WORKSHEET_TTL:
+            ws_m = cached_m[1]
+        else:
+            try:
+                ws_m = ss.worksheet(tab_title)
+            except gspread.WorksheetNotFound:
+                ws_m = ss.add_worksheet(
+                    title=tab_title,
+                    rows=max(200, len(grid) + 50),
+                    cols=len(_DONATIONS_HEADERS),
+                )
+                created = True
+            _worksheet_cache[ss_key_m] = (time.time(), ws_m)
 
         if getattr(ws_m, "col_count", len(_DONATIONS_HEADERS)) < len(
             _DONATIONS_HEADERS
@@ -3508,14 +3591,9 @@ def sync_month_sheet(year: int | None = None, month: int | None = None) -> dict:
         return {"tab_title": tab_title, "month": prefix, "error": str(e)}
 
 
-def decorate_all_sheets() -> list[str]:
-    """
-    Upgrade and decorate EVERY sheet tab (Donations, Admins, Monthly tabs, Payment Accounts,
-    Users, Monitored Chats, Moderation Settings, Moderation Logs, Settings) using the unified
-    Banner + KPI Summary + Styled Table format.
-    """
+def _decorate_all_sheets_body(ss: gspread.Spreadsheet) -> dict:
+    """Core single-pass decorate & sync worker over all tabs."""
     global _donations_header_checked
-    ss = _get_spreadsheet()
     decorated: list[str] = []
 
     # 1. Master Donations (Start to End, 18 cols, same KPI layout as monthly tabs)
@@ -3549,12 +3627,14 @@ def decorate_all_sheets() -> list[str]:
     decorated.append(_DONATIONS_SHEET)
 
     # 2. All Monthly Tabs ("YYYY Month")
-    for res in sync_all_monthly_sheets():
+    synced_months = sync_all_monthly_sheets()
+    for res in synced_months:
         if "tab_title" in res:
             decorated.append(res["tab_title"])
 
     # 2b. Annual Sheets (auto after Dec 30 every year, or sync already-created Annual tabs)
-    for res in sync_due_annual_sheets():
+    synced_annuals = sync_due_annual_sheets()
+    for res in synced_annuals:
         if "tab_title" in res:
             decorated.append(res["tab_title"])
 
@@ -3938,7 +4018,56 @@ def decorate_all_sheets() -> list[str]:
     )
     decorated.append(_ADMIN_LOGS_SHEET)
 
-    return decorated
+    return {
+        "decorated": decorated,
+        "synced_months": synced_months,
+        "synced_annuals": synced_annuals,
+    }
+
+
+def _sync_and_decorate_internal(
+    ss: gspread.Spreadsheet | None = None,
+    skip_preload: bool = False,
+) -> dict:
+    """Prefetch worksheets and tab values in batch so setup/sync consumes ~5 reads instead of ~55."""
+    global _batch_rows_cache
+    ss = ss or _get_spreadsheet()
+    own_batch = _batch_rows_cache is None
+    if not skip_preload:
+        _preload_worksheets(ss)
+    if own_batch:
+        _prefetch_batch_rows(
+            ss,
+            [
+                _DONATIONS_SHEET,
+                _ADMINS_SHEET,
+                _ACCOUNTS_SHEET,
+                _SETTINGS_SHEET,
+                _USERS_SHEET,
+                _CHATS_SHEET,
+                _MOD_SETTINGS_SHEET,
+                _MOD_LOGS_SHEET,
+                _ADMIN_LOGS_SHEET,
+            ],
+        )
+    try:
+        return _decorate_all_sheets_body(ss)
+    finally:
+        if own_batch:
+            _batch_rows_cache = None
+
+
+def decorate_all_sheets() -> list[str]:
+    """
+    Upgrade and decorate EVERY sheet tab (Donations, Admins, Monthly tabs, Payment Accounts,
+    Users, Monitored Chats, Moderation Settings, Moderation Logs, Settings, Admin Logs).
+    """
+    return _sync_and_decorate_internal()["decorated"]
+
+
+def sync_and_decorate_all() -> dict:
+    """Single-pass decorate + monthly sync + annual sync with minimal Google Sheets API reads."""
+    return _sync_and_decorate_internal()
 
 
 # ─── Annual Sheet & Yearly Rollover After December 30 ("2026 Annual") ─────────
@@ -4852,7 +4981,7 @@ def sync_due_annual_sheets(force_current_year: bool = False) -> list[dict]:
     ss = _get_spreadsheet()
     existing_titles: set[str] = set()
     try:
-        existing_titles = {w.title for w in ss.worksheets()}
+        existing_titles = set(_preload_worksheets(ss).keys())
     except Exception:
         pass
 

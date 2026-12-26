@@ -33,14 +33,12 @@ class handler(BaseHTTPRequestHandler):
                 return
 
         try:
-            sheets.setup_sheets()
-            monthly_results = sheets.sync_all_monthly_sheets()
-            annual_results = sheets.sync_due_annual_sheets()
+            sync_res = sheets.setup_sheets()
             self._send(200, json.dumps({
                 "ok": True,
                 "current_month_tab": sheets.month_tab_name(),
-                "synced_months": monthly_results,
-                "synced_annuals": annual_results,
+                "synced_months": sync_res.get("synced_months", []),
+                "synced_annuals": sync_res.get("synced_annuals", []),
             }, ensure_ascii=False))
         except Exception as e:
             self._send(500, json.dumps({"ok": False, "error": str(e)}))

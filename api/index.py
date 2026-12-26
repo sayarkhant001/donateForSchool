@@ -1504,9 +1504,11 @@ def handle_callback(call: telebot.types.CallbackQuery):
     if data == "adm_sync_month":
         if not security.is_admin(user_id):
             return
-        decorated_tabs = sheets.decorate_all_sheets()
-        synced = sheets.sync_all_monthly_sheets()
-        annuals = sheets.sync_due_annual_sheets()
+        sheets.clear_caches()
+        sync_res = sheets.sync_and_decorate_all()
+        decorated_tabs = sync_res["decorated"]
+        synced = sync_res["synced_months"]
+        annuals = sync_res["synced_annuals"]
         lines = [
             "📆 <b>Google Sheets & Charts အားလုံး Decorate & Sync ပြီးပါပြီ</b>",
             f"✨ Tabs ({len(decorated_tabs)}): <code>{html.escape(', '.join(decorated_tabs))}</code>",
@@ -2364,14 +2366,12 @@ class handler(BaseHTTPRequestHandler):
                 self._send(401, json.dumps({"ok": False, "error": "Unauthorized"}))
                 return
             try:
-                sheets.setup_sheets()
-                monthly_results = sheets.sync_all_monthly_sheets()
-                annual_results = sheets.sync_due_annual_sheets()
+                sync_res = sheets.setup_sheets()
                 self._send(200, json.dumps({
                     "ok": True,
                     "current_month_tab": sheets.month_tab_name(),
-                    "synced_months": monthly_results,
-                    "synced_annuals": annual_results,
+                    "synced_months": sync_res.get("synced_months", []),
+                    "synced_annuals": sync_res.get("synced_annuals", []),
                 }, ensure_ascii=False))
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e)}))
