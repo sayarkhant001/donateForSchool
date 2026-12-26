@@ -2602,6 +2602,52 @@ class handler(BaseHTTPRequestHandler):
                 self._send(500, json.dumps({"ok": False, "error": str(e)}))
             return
 
+        if "/verify" in path or path.endswith("verify"):
+            try:
+                from api.verify import render_verify_html
+                status, html_body = render_verify_html(qs)
+                self._send_bytes(status, "text/html; charset=utf-8", html_body.encode("utf-8"), cache_control="no-store")
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)}))
+            return
+
+        if "/webapp" in path or path.endswith("webapp"):
+            try:
+                from api import webapp as webapp_mod
+                action = (qs.get("action", [""])[0] or "").strip()
+                if not action:
+                    mode = (qs.get("mode", [""])[0] or "").strip()
+                    html_body = webapp_mod.render_webapp_html(mode)
+                    self._send_bytes(200, "text/html; charset=utf-8", html_body.encode("utf-8"), cache_control="no-store")
+                    return
+                raw_init = (
+                    self.headers.get("X-Telegram-Init-Data", "").strip()
+                    or (qs.get("initData", [""])[0] if qs else "").strip()
+                )
+                auth = webapp_mod.verify_telegram_init_data(raw_init)
+                if not auth:
+                    self._send(403, json.dumps({"ok": False, "error": "Invalid or missing Telegram initData"}))
+                    return
+                if action == "bootstrap":
+                    self._send(200, json.dumps(webapp_mod.build_bootstrap_payload(auth), ensure_ascii=False))
+                    return
+                if action == "proxy_image":
+                    if not security.is_admin(auth["user_id"]):
+                        self._send(403, json.dumps({"ok": False, "error": "Admin access required"}))
+                        return
+                    kind = (qs.get("kind", [""])[0] or "").strip()
+                    ref = (qs.get("ref", [""])[0] or "").strip()
+                    raw_img, mime = webapp_mod._fetch_proxy_image(kind, ref)
+                    if not raw_img:
+                        self._send(404, json.dumps({"ok": False, "error": "Image unavailable"}))
+                        return
+                    self._send_bytes(200, mime or "image/jpeg", raw_img, cache_control="no-store")
+                    return
+                self._send(400, json.dumps({"ok": False, "error": "Unknown action"}))
+            except Exception as e:
+                self._send(500, json.dumps({"ok": False, "error": str(e)}))
+            return
+
         if "seed" in path:
             try:
                 from api.seed import seed_sheets
@@ -2618,6 +2664,32 @@ class handler(BaseHTTPRequestHandler):
         }))
 
     def do_POST(self):
+        from urllib.parse import urlparse, parse_qs
+        raw_uri = self.headers.get("X-Forwarded-Uri", "") or getattr(self, "path", "/")
+        parsed = urlparse(raw_uri)
+        path = parsed.path
+
+        if "/webapp" in path or path.endswith("webapp"):
+            try:
+                from api import webapp as webapp_mod
+                qs = parse_qs(parsed.query)
+                raw_init = (
+                    self.headers.get("X-Telegram-Init-Data", "").strip()
+                    or (qs.get("initData", [""])[0] if qs else "").strip()
+                )
+                auth = webapp_mod.verify_telegram_init_data(raw_init)
+                if not auth:
+                    self._send(403, json.dumps({"ok": False, "error": "Invalid or missing Telegram initData"}))
+                    return
+                content_length = int(self.headers.get("Content-Length", "0") or "0")
+                raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
+                payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                status, resp = webapp_mod.handle_webapp_action(auth, payload if isinstance(payload, dict) else {})
+                self._send(status, json.dumps(resp, ensure_ascii=False))
+            except Exception as e:
+                self._send(400, json.dumps({"ok": False, "error": str(e)}))
+            return
+
         if config.WEBHOOK_SECRET:
             secret_header = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
             if secret_header != config.WEBHOOK_SECRET:

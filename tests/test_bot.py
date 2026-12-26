@@ -2111,6 +2111,36 @@ class TestEnterpriseUpgrades(unittest.TestCase):
         self.assertEqual(sheets.get_donation_by_row(3)["Confirmed Amount (Ks)"], "35000")
         app.bot.send_document.assert_called_once()
 
+        # Verify unified api/index.py Vercel router dispatches /api/verify and /api/webapp too
+        class FakeUnifiedHandler(app.handler):
+            def __init__(self, path: str, headers: dict, body: bytes = b""):
+                self.path = path
+                self.headers = dict(headers)
+                self.rfile = io.BytesIO(body)
+                if body:
+                    self.headers["Content-Length"] = str(len(body))
+                self.wfile = io.BytesIO()
+                self.status_code = None
+
+            def send_response(self, code, message=None):
+                self.status_code = code
+
+            def send_header(self, keyword, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+        u_ver = FakeUnifiedHandler("/api/verify?sid=G10W01&amt=40000&dt=2026-12-26&tx=TXW01&sig=bad", {})
+        u_ver.do_GET()
+        self.assertEqual(u_ver.status_code, 400)
+        self.assertIn("INVALID OR TAMPERED CERTIFICATE", u_ver.wfile.getvalue().decode("utf-8"))
+
+        u_wa = FakeUnifiedHandler("/api/webapp?action=bootstrap", {"X-Telegram-Init-Data": stu_init})
+        u_wa.do_GET()
+        self.assertEqual(u_wa.status_code, 200)
+        self.assertTrue(json.loads(u_wa.wfile.getvalue().decode("utf-8"))["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
